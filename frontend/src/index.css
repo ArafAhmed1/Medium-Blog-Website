@@ -1,1 +1,484 @@
 @import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: "Newsreader Variable", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  --color-paper: #f6f2ea;
+  --color-paper-deep: #ede6da;
+  --color-paper-light: #fbf9f5;
+  --color-ink: #161513;
+  --color-ink-soft: #4f4a42;
+  --color-ink-muted: #7b7468;
+  --color-line: #ded6c8;
+  --color-line-strong: #c9bfae;
+  --color-accent: #c94a2b;
+  --color-accent-dark: #a53a20;
+  --color-accent-soft: #f8e5dd;
+  --color-moss: #243d35;
+  --color-moss-light: #e3ebe7;
+  --color-gold: #b4863d;
+
+  --shadow-card: 0 1px 2px rgba(22, 21, 19, 0.04), 0 12px 32px -16px rgba(22, 21, 19, 0.18);
+  --shadow-float: 0 24px 60px -24px rgba(22, 21, 19, 0.35);
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+
+  body {
+    min-height: 100vh;
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01";
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: var(--color-accent);
+    color: #fffaf5;
+  }
+
+  button,
+  a,
+  input,
+  textarea,
+  select {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+}
+
+@layer components {
+  .container-ink {
+    width: 100%;
+    max-width: 1240px;
+    margin-inline: auto;
+    padding-inline: 1.25rem;
+  }
+
+  @media (min-width: 768px) {
+    .container-ink {
+      padding-inline: 2rem;
+    }
+  }
+
+  .paper-grain {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .paper-grain::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    opacity: 0.38;
+    mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.86' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.28'/%3E%3C/svg%3E");
+  }
+
+  .eyebrow {
+    font-size: 0.6875rem;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+  }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.35rem;
+    height: 1.35rem;
+    padding-inline: 0.32rem;
+    border-radius: 0.4rem;
+    border: 1px solid var(--color-line);
+    background-color: var(--color-paper);
+    font-family: var(--font-mono);
+    font-size: 0.66rem;
+    font-weight: 600;
+    line-height: 1;
+    color: var(--color-ink-soft);
+  }
+
+  .skip-link {
+    position: fixed;
+    top: 0.75rem;
+    left: 0.75rem;
+    z-index: 100;
+    transform: translateY(-200%);
+    border-radius: 9999px;
+    background-color: var(--color-ink);
+    color: var(--color-paper);
+    padding: 0.6rem 1rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    box-shadow: var(--shadow-float);
+    transition: transform 150ms ease;
+  }
+
+  .skip-link:focus {
+    transform: translateY(0);
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                              Reading experience                            */
+/* -------------------------------------------------------------------------- */
+
+.prose-inkwell {
+  font-family: var(--font-serif);
+  font-size: 1.25rem;
+  line-height: 1.78;
+  color: #2b2823;
+  font-weight: 400;
+  letter-spacing: -0.003em;
+}
+
+.prose-inkwell > * + * {
+  margin-top: 1.45em;
+}
+
+.prose-inkwell h1,
+.prose-inkwell h2,
+.prose-inkwell h3,
+.prose-inkwell h4 {
+  font-family: var(--font-serif);
+  color: var(--color-ink);
+  font-weight: 650;
+  letter-spacing: -0.022em;
+  text-wrap: balance;
+}
+
+.prose-inkwell h2 {
+  margin-top: 2.2em;
+  margin-bottom: 0.55em;
+  font-size: 1.9rem;
+  line-height: 1.2;
+}
+
+.prose-inkwell h3 {
+  margin-top: 1.9em;
+  margin-bottom: 0.5em;
+  font-size: 1.5rem;
+  line-height: 1.25;
+}
+
+.prose-inkwell h4 {
+  margin-top: 1.7em;
+  font-size: 1.25rem;
+}
+
+.prose-inkwell p {
+  margin-block: 0;
+}
+
+.prose-inkwell a {
+  color: var(--color-accent-dark);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  text-decoration-color: color-mix(in srgb, var(--color-accent) 50%, transparent);
+  transition: text-decoration-color 150ms ease, color 150ms ease;
+}
+
+.prose-inkwell a:hover {
+  color: var(--color-accent);
+  text-decoration-color: var(--color-accent);
+}
+
+.prose-inkwell strong {
+  font-weight: 680;
+  color: var(--color-ink);
+}
+
+.prose-inkwell em {
+  font-style: italic;
+}
+
+.prose-inkwell ul,
+.prose-inkwell ol {
+  padding-left: 1.4em;
+}
+
+.prose-inkwell ul {
+  list-style: disc;
+}
+
+.prose-inkwell ol {
+  list-style: decimal;
+}
+
+.prose-inkwell li {
+  margin-block: 0.45em;
+  padding-left: 0.35em;
+}
+
+.prose-inkwell li::marker {
+  color: var(--color-accent);
+  font-family: var(--font-sans);
+  font-size: 0.85em;
+  font-weight: 700;
+}
+
+.prose-inkwell li > p {
+  margin-top: 0.6em;
+}
+
+.prose-inkwell blockquote {
+  margin-block: 2rem;
+  border-left: 3px solid var(--color-accent);
+  padding: 0.15rem 0 0.15rem 1.35rem;
+  font-size: 1.4rem;
+  font-style: italic;
+  line-height: 1.55;
+  color: var(--color-ink);
+}
+
+.prose-inkwell blockquote p + p {
+  margin-top: 0.8em;
+}
+
+.prose-inkwell code {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  background: var(--color-paper-deep);
+  border: 1px solid var(--color-line);
+  border-radius: 0.35rem;
+  padding: 0.1em 0.36em;
+  color: var(--color-accent-dark);
+}
+
+.prose-inkwell pre {
+  margin-block: 2rem;
+  background: #171614;
+  color: #eee8dd;
+  border-radius: 1.1rem;
+  padding: 1.4rem 1.5rem;
+  overflow-x: auto;
+  font-size: 0.875rem;
+  line-height: 1.72;
+  box-shadow: 0 18px 40px -28px rgba(22, 21, 19, 0.7);
+}
+
+.prose-inkwell pre code {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+  white-space: pre;
+}
+
+.prose-inkwell img {
+  width: 100%;
+  border-radius: 1.25rem;
+  margin-block: 2rem;
+}
+
+.prose-inkwell hr {
+  border: 0;
+  border-top: 1px solid var(--color-line);
+  margin-block: 3rem;
+}
+
+.prose-inkwell table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-sans);
+  font-size: 0.92rem;
+}
+
+.prose-inkwell th,
+.prose-inkwell td {
+  border-bottom: 1px solid var(--color-line);
+  padding: 0.7rem 0.8rem;
+  text-align: left;
+}
+
+.prose-inkwell th {
+  font-weight: 650;
+  color: var(--color-ink);
+}
+
+.article-body > p:first-of-type::first-letter {
+  float: left;
+  color: var(--color-accent);
+  font-size: 4.6rem;
+  font-weight: 600;
+  line-height: 0.78;
+  padding-top: 0.42rem;
+  padding-right: 0.72rem;
+  padding-bottom: 0.08rem;
+}
+
+.prose-inkwell.editor-preview {
+  font-size: 1.125rem;
+  line-height: 1.72;
+}
+
+.prose-inkwell.editor-preview > p:first-of-type::first-letter {
+  float: none;
+  font-size: inherit;
+  line-height: inherit;
+  padding: 0;
+  color: inherit;
+  font-weight: inherit;
+}
+
+.prose-inkwell.editor-preview h2 {
+  font-size: 1.65rem;
+  margin-top: 1.8em;
+}
+
+.prose-inkwell.editor-preview h3 {
+  font-size: 1.35rem;
+}
+
+.prose-inkwell.editor-preview pre {
+  margin-block: 1.5rem;
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                  Motion                                    */
+/* -------------------------------------------------------------------------- */
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes slide-down {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes progress-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.rise {
+  animation: rise 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.rise-1 {
+  animation-delay: 80ms;
+}
+
+.rise-2 {
+  animation-delay: 160ms;
+}
+
+.rise-3 {
+  animation-delay: 240ms;
+}
+
+.fade-in {
+  animation: fade 0.25s ease-out both;
+}
+
+.dropdown-in {
+  animation: slide-down 0.16s ease-out both;
+  transform-origin: top right;
+}
+
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    rgba(222, 214, 200, 0.55) 25%,
+    rgba(246, 242, 234, 0.9) 50%,
+    rgba(222, 214, 200, 0.55) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* Sonner toast in Inkwell colours */
+[data-sonner-toaster] {
+  --normal-bg: #161513;
+  --normal-text: #f6f2ea;
+  --normal-border: #161513;
+  --border-radius: 14px;
+  font-family: var(--font-sans);
+}

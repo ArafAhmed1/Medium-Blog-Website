@@ -1,54 +1,106 @@
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
-import type { ReactElement } from "react";
-import { Signup } from "./pages/Signup";
-import { Signin } from "./pages/Signin";
-import { Blog } from "./pages/Blog";
-import { Blogs } from "./pages/Blogs";
-import { Post } from "./pages/Post";
+import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { AuthProvider } from "./context/AuthContext";
+import { AppShell } from "./components/AppShell";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { ScrollToTop } from "./components/ScrollToTop";
+import { GuestOnly, RequireAuth } from "./components/RouteGuards";
+import { HomePage } from "./pages/HomePage";
+import { ArticlePage } from "./pages/ArticlePage";
+import { WritePage } from "./pages/WritePage";
+import { DashboardPage } from "./pages/DashboardPage";
+import { BookmarksPage } from "./pages/BookmarksPage";
+import { ProfilePage } from "./pages/ProfilePage";
+import { SettingsPage } from "./pages/SettingsPage";
+import { NotificationsPage } from "./pages/NotificationsPage";
+import { NotFoundPage } from "./pages/NotFoundPage";
+import { SignInPage, SignUpPage } from "./pages/AuthPage";
 
 function App() {
   return (
-    <>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/signin" element={<Signin />} />
-          <Route path="/signup" element={<Signup />} />
+    <BrowserRouter>
+      <AuthProvider>
+        <ErrorBoundary>
+          <ScrollToTop />
+          <Routes>
+          {/* Standalone auth screens */}
           <Route
-            path="/"
+            path="/signin"
             element={
-              <ProtectedRoute>
-                <Blogs />
-              </ProtectedRoute>
+              <GuestOnly>
+                <SignInPage />
+              </GuestOnly>
             }
           />
           <Route
-            path="/post"
+            path="/signup"
             element={
-              <ProtectedRoute>
-                <Post />
-              </ProtectedRoute>
+              <GuestOnly>
+                <SignUpPage />
+              </GuestOnly>
             }
           />
-          <Route
-            path="/blog/:id"
-            element={
-              <ProtectedRoute>
-                <Blog />
-              </ProtectedRoute>
-            }
-          />
-        </Routes>
-      </BrowserRouter>
-    </>
-  );
-}
 
-function ProtectedRoute({ children }: { children: ReactElement }) {
-  const token = localStorage.getItem("token");
-  if (!token) {
-    return <Navigate to="/signin" replace />;
-  }
-  return children;
+          {/* Public site + signed-in workspace share the same shell */}
+          <Route element={<AppShell />}>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/blog/:slug" element={<ArticlePage />} />
+            <Route path="/profile/:username" element={<ProfilePage />} />
+
+            <Route
+              path="/write"
+              element={
+                <RequireAuth>
+                  <WritePage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/write/:slug"
+              element={
+                <RequireAuth>
+                  <WritePage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/dashboard"
+              element={
+                <RequireAuth>
+                  <DashboardPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/bookmarks"
+              element={
+                <RequireAuth>
+                  <BookmarksPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/notifications"
+              element={
+                <RequireAuth>
+                  <NotificationsPage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/settings"
+              element={
+                <RequireAuth>
+                  <SettingsPage />
+                </RequireAuth>
+              }
+            />
+            <Route path="*" element={<NotFoundPage />} />
+          </Route>
+        </Routes>
+        </ErrorBoundary>
+      </AuthProvider>
+    </BrowserRouter>
+  );
 }
 
 export default App;
