@@ -863,7 +863,8 @@ describe("Inkwell flagship platform", () => {
         await prisma.postView.count({ where: { viewerKey: "cron-stale-viewer" } }),
       ).toBe(0);
       const jobs = await prisma.job.groupBy({ by: ["status"], _count: { _all: true } });
-      expect(jobs).toEqual([{ _count: { _all: 2 }, status: "DONE" }]);
+      // The inline publish job plus the two prune jobs are all DONE.
+      expect(jobs).toEqual([{ _count: { _all: 3 }, status: "DONE" }]);
 
       // The reader's account and the author's post were untouched by the run.
       expect((await api<{ post: PostDetail }>(`/api/v1/posts/${post.slug}`, { cookie: reader.cookie })).status).toBe(200);
