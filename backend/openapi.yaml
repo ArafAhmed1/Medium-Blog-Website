@@ -1,0 +1,1260 @@
+openapi: 3.1.0
+info:
+  title: Inkwell API
+  version: 1.0.0
+  summary: REST API for the Inkwell editorial publishing platform.
+  description: |
+    Inkwell is a Medium-style publishing platform built with Express, Prisma and PostgreSQL.
+
+    **Authentication** — signing up or signing in creates a server-side session and sets an
+    `HttpOnly` session cookie (`inkwell_session`). The same JWT can be sent as
+    `Authorization: Bearer <token>` for API clients. Every authenticated request checks
+    the session row, so signing out, revoking a device, or changing a password takes effect
+    immediately.
+
+    **Errors** — every failure uses the same envelope: `{ "error": { "code", "message", "details?" } }`.
+    Validation failures return `422` with `details[].path` identifying each invalid field.
+
+    **Rate limits** — responses include `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+    `X-RateLimit-Reset`. Exceeding a limit returns `429 RATE_LIMITED` with `Retry-After`.
+servers:
+  - url: http://localhost:8787
+    description: Local development
+  - url: https://api.inkwell.example.com
+    description: Production (replace with your deployment)
+tags:
+  - name: Health
+  - name: Auth
+  - name: Posts
+  - name: Comments
+  - name: Users
+  - name: Tags & Search
+  - name: Notifications
+  - name: Uploads
+  - name: Discovery
+security:
+  - cookieAuth: []
+  - bearerAuth: []
+
+paths:
+  /:
+    get:
+      tags: [Health]
+      summary: Service index
+      security: []
+      responses:
+        "200":
+          description: Service name, version and a map of available endpoints.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { type: string, const: Inkwell API }
+                  version: { type: string }
+                  documentation: { type: string }
+                  endpoints: { type: object, additionalProperties: { type: string } }
+
+  /api/v1/health:
+    get:
+      tags: [Health]
+      summary: Readiness snapshot with job queue counts
+      security: []
+      responses:
+        "200":
+          description: Service and database are healthy.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+        "503":
+          description: Database is unreachable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+
+  /health/live:
+    get:
+      tags: [Health]
+      summary: Liveness probe (process is running)
+      security: []
+      responses:
+        "200":
+          description: Always returned while the process can serve requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, const: ok }
+
+  /health/ready:
+    get:
+      tags: [Health]
+      summary: Readiness probe (database reachable)
+      security: []
+      responses:
+        "200":
+          description: Ready to serve traffic.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+        "503":
+          description: Not ready.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+
+  /api/v1/auth/signup:
+    post:
+      tags: [Auth]
+      summary: Create an account and start a session
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, username, email, password]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 60, example: Maya Chen }
+                username: { type: string, pattern: "^[a-z0-9_]{3,24}$", example: maya_chen }
+                email: { type: string, format: email, example: maya@inkwell.dev }
+                password: { type: string, minLength: 8, maxLength: 72, format: password }
+      responses:
+        "201":
+          description: Account created. Sets the `inkwell_session` cookie.
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user: { $ref: "#/components/schemas/SessionUser" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /api/v1/auth/signin:
+    post:
+      tags: [Auth]
+      summary: Sign in with email and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+      responses:
+        "200":
+          description: Signed in. Sets the `inkwell_session` cookie.
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user: { $ref: "#/components/schemas/SessionUser" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /api/v1/auth/signout:
+    post:
+      tags: [Auth]
+      summary: Revoke the current session and clear the cookie
+      responses:
+        "204":
+          description: Session revoked.
+          headers:
+            Set-Cookie:
+              schema: { type: string }
+
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      summary: Current signed-in user
+      responses:
+        "200":
+          description: The authenticated user.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user: { $ref: "#/components/schemas/SessionUser" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/auth/sessions:
+    get:
+      tags: [Auth]
+      summary: List active sessions for the current user
+      responses:
+        "200":
+          description: Active sessions, most recently active first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/SessionInfo" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/auth/sessions/revoke-others:
+    post:
+      tags: [Auth]
+      summary: Sign out every other device
+      responses:
+        "200":
+          description: Number of sessions revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revoked]
+                properties:
+                  revoked: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/auth/sessions/{id}:
+    delete:
+      tags: [Auth]
+      summary: Revoke a specific session
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "204":
+          description: Session revoked (the cookie is cleared if it was the current session).
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/auth/change-password:
+    post:
+      tags: [Auth]
+      summary: Change the password and sign out other devices
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string, format: password }
+                newPassword: { type: string, minLength: 8, maxLength: 72, format: password }
+      responses:
+        "200":
+          description: Password changed. Other sessions are revoked; the current one stays active.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changed, revokedOtherSessions]
+                properties:
+                  changed: { type: boolean, const: true }
+                  revokedOtherSessions: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /api/v1/posts:
+    get:
+      tags: [Posts]
+      summary: List stories
+      description: |
+        Public feeds return published stories with viewer-specific `viewer.liked` and
+        `viewer.bookmarked` flags. Passing `q` switches to PostgreSQL full-text ranking
+        (weighted title/excerpt/tags/author/content) with highlighted `snippet` fields.
+        Responses vary on `Cookie` and `Authorization`; anonymous GETs are cacheable for 15 seconds.
+      security:
+        - {}
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - name: tab
+          in: query
+          schema: { type: string, enum: [latest, trending, following], default: latest }
+        - name: q
+          in: query
+          description: Full-text query (prefix matched, ranked by relevance).
+          schema: { type: string, maxLength: 100 }
+        - name: tag
+          in: query
+          schema: { type: string, maxLength: 40 }
+        - name: author
+          in: query
+          description: Author username.
+          schema: { type: string, maxLength: 30 }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 8 }
+      responses:
+        "200":
+          description: Paginated list of stories.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PostListResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    post:
+      tags: [Posts]
+      summary: Create a draft or publish a new story
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PostInput" }
+      responses:
+        "201":
+          description: Story created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [post]
+                properties:
+                  post: { $ref: "#/components/schemas/PostDetail" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /api/v1/posts/{slug}:
+    parameters:
+      - $ref: "#/components/parameters/PostSlug"
+    get:
+      tags: [Posts]
+      summary: Read a story
+      description: |
+        Increments `views` at most once per viewer per 12 hours (authors never count).
+        Drafts are visible only to their author and return 404 to everyone else.
+      security:
+        - {}
+        - cookieAuth: []
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Story detail.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [post]
+                properties:
+                  post: { $ref: "#/components/schemas/PostDetail" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Posts]
+      summary: Update a story (author only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PostUpdateInput" }
+      responses:
+        "200":
+          description: Updated story.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [post]
+                properties:
+                  post: { $ref: "#/components/schemas/PostDetail" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    delete:
+      tags: [Posts]
+      summary: Delete a story (author only)
+      responses:
+        "204":
+          description: Story deleted.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/posts/{slug}/like:
+    parameters:
+      - $ref: "#/components/parameters/PostSlug"
+    post:
+      tags: [Posts]
+      summary: Toggle an appreciation
+      responses:
+        "200":
+          description: New like state and total.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [liked, likeCount]
+                properties:
+                  liked: { type: boolean }
+                  likeCount: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/posts/{slug}/bookmark:
+    parameters:
+      - $ref: "#/components/parameters/PostSlug"
+    post:
+      tags: [Posts]
+      summary: Toggle a bookmark
+      responses:
+        "200":
+          description: New bookmark state.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bookmarked]
+                properties:
+                  bookmarked: { type: boolean }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/posts/{slug}/comments:
+    parameters:
+      - $ref: "#/components/parameters/PostSlug"
+    get:
+      tags: [Comments]
+      summary: List comments as a nested tree
+      security:
+        - {}
+        - cookieAuth: []
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Threaded comments, oldest first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CommentListResponse" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [Comments]
+      summary: Add a comment or reply
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, minLength: 1, maxLength: 1000 }
+                parentId: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Comment created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [comment]
+                properties:
+                  comment: { $ref: "#/components/schemas/CommentNode" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /api/v1/comments/{id}:
+    delete:
+      tags: [Comments]
+      summary: Delete a comment (comment author or story author)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204":
+          description: Comment (and its replies) deleted.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/users/me:
+    patch:
+      tags: [Users]
+      summary: Update the signed-in user's profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                name: { type: string, minLength: 2, maxLength: 60 }
+                username: { type: string, pattern: "^[a-z0-9_]{3,24}$" }
+                bio: { type: string, maxLength: 280 }
+                avatarUrl: { type: string, format: uri }
+      responses:
+        "200":
+          description: Updated user.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user: { $ref: "#/components/schemas/SessionUser" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /api/v1/users/me/posts:
+    get:
+      tags: [Users]
+      summary: List the signed-in author's stories (drafts included)
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [all, draft, published], default: all }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: Paginated stories.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PostListResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/users/me/bookmarks:
+    get:
+      tags: [Users]
+      summary: List bookmarked stories, most recently saved first
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 12 }
+      responses:
+        "200":
+          description: Paginated bookmarks.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PostListResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/users/me/stats:
+    get:
+      tags: [Users]
+      summary: Writing statistics for the signed-in author
+      responses:
+        "200":
+          description: Aggregated counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stats]
+                properties:
+                  stats:
+                    type: object
+                    required: [totalPosts, publishedPosts, drafts, totalViews, totalLikes, totalComments]
+                    properties:
+                      totalPosts: { type: integer }
+                      publishedPosts: { type: integer }
+                      drafts: { type: integer }
+                      totalViews: { type: integer }
+                      totalLikes: { type: integer }
+                      totalComments: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/users/{username}:
+    get:
+      tags: [Users]
+      summary: Public author profile
+      security:
+        - {}
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Username"
+      responses:
+        "200":
+          description: Public profile with follower counts and viewer relationship.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserProfileResponse" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /api/v1/users/{username}/posts:
+    get:
+      tags: [Users]
+      summary: Published stories by an author
+      security:
+        - {}
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Username"
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 12 }
+      responses:
+        "200":
+          description: Paginated stories.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PostListResponse" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/users/{username}/follow:
+    post:
+      tags: [Users]
+      summary: Toggle following an author
+      parameters:
+        - $ref: "#/components/parameters/Username"
+      responses:
+        "200":
+          description: New follow state and follower count.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [following, followerCount]
+                properties:
+                  following: { type: boolean }
+                  followerCount: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /api/v1/tags/trending:
+    get:
+      tags: [Tags & Search]
+      summary: Most-used tags on published stories
+      security: []
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 30, default: 10 }
+      responses:
+        "200":
+          description: Ranked tags.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/TrendingTag" }
+
+  /api/v1/search:
+    get:
+      tags: [Tags & Search]
+      summary: Unified search across stories, writers and tags
+      security:
+        - {}
+        - cookieAuth: []
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 100 }
+        - name: type
+          in: query
+          schema: { type: string, enum: [all, posts, people, tags], default: all }
+        - name: limit
+          in: query
+          description: Maximum results per group.
+          schema: { type: integer, minimum: 1, maximum: 20, default: 6 }
+      responses:
+        "200":
+          description: Ranked search results.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SearchResponse" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+
+  /api/v1/notifications:
+    get:
+      tags: [Notifications]
+      summary: List notifications for the signed-in user
+      parameters:
+        - name: unread
+          in: query
+          schema: { type: string, enum: ["true", "false"] }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: Paginated notifications with the current unread count.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationListResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/notifications/unread-count:
+    get:
+      tags: [Notifications]
+      summary: Unread notification count
+      responses:
+        "200":
+          description: Unread count.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [unreadCount]
+                properties:
+                  unreadCount: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/notifications/read-all:
+    post:
+      tags: [Notifications]
+      summary: Mark every notification as read
+      responses:
+        "200":
+          description: How many notifications were updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, unreadCount]
+                properties:
+                  updated: { type: integer, minimum: 0 }
+                  unreadCount: { type: integer, const: 0 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/notifications/{id}/read:
+    post:
+      tags: [Notifications]
+      summary: Mark one notification as read
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Updated unread count.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [unreadCount]
+                properties:
+                  unreadCount: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/uploads/image:
+    post:
+      tags: [Uploads]
+      summary: Upload a cover or avatar image
+      description: |
+        Accepts `multipart/form-data` with a `file` field. The image type is detected from
+        magic bytes (PNG, JPEG, WebP, GIF); the client-supplied filename and content type
+        are ignored. Files are stored under random UUID names and served from `/uploads/{filename}`.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: Stored image.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UploadResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413":
+          description: Image exceeds 2 MB.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: Missing, empty, or unsupported file.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /uploads/{filename}:
+    get:
+      tags: [Uploads]
+      summary: Fetch an uploaded image
+      security: []
+      parameters:
+        - name: filename
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[0-9a-f-]{36}\\.(png|jpg|webp|gif)$" }
+      responses:
+        "200":
+          description: Image bytes, served with a long-lived immutable cache header.
+          content:
+            image/png: { schema: { type: string, format: binary } }
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+            image/gif: { schema: { type: string, format: binary } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /feed.xml:
+    get:
+      tags: [Discovery]
+      summary: RSS 2.0 feed of the latest 20 published stories
+      security: []
+      responses:
+        "200":
+          description: RSS document.
+          content:
+            application/rss+xml: { schema: { type: string } }
+
+  /sitemap.xml:
+    get:
+      tags: [Discovery]
+      summary: Sitemap of published stories and author profiles
+      security: []
+      responses:
+        "200":
+          description: Sitemap document.
+          content:
+            application/xml: { schema: { type: string } }
+
+  /robots.txt:
+    get:
+      tags: [Discovery]
+      summary: Crawler policy pointing at the sitemap
+      security: []
+      responses:
+        "200":
+          description: Robots rules.
+          content:
+            text/plain: { schema: { type: string } }
+
+  /metrics:
+    get:
+      tags: [Health]
+      summary: Prometheus metrics
+      description: HTTP request counters/latency histograms, process gauges, and job queue depth. Restrict this endpoint at the edge in production.
+      security: []
+      responses:
+        "200":
+          description: Prometheus text exposition format.
+          content:
+            text/plain: { schema: { type: string } }
+
+  /api/openapi.yaml:
+    get:
+      tags: [Health]
+      summary: This OpenAPI document
+      security: []
+      responses:
+        "200":
+          description: OpenAPI 3.1 YAML.
+          content:
+            application/yaml: { schema: { type: string } }
+
+  /api/docs:
+    get:
+      tags: [Health]
+      summary: Interactive API reference (Scalar)
+      security: []
+      responses:
+        "200":
+          description: HTML documentation page.
+          content:
+            text/html: { schema: { type: string } }
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: inkwell_session
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    PostSlug:
+      name: slug
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[a-z0-9-]+$" }
+    Username:
+      name: username
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[a-z0-9_]{3,24}$" }
+    SessionId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    Unauthorized:
+      description: Missing, expired, or revoked session.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: The authenticated user is not allowed to perform this action.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: The resource does not exist or is not visible to this caller.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: A unique value is already in use.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ValidationError:
+      description: Input failed validation. `details[].path` identifies each invalid field.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: VALIDATION_ERROR }
+            message: { type: string, example: Title must be at least 3 characters. }
+            details:
+              type: array
+              items:
+                type: object
+                required: [path, message]
+                properties:
+                  path: { type: string, example: title }
+                  message: { type: string }
+
+    Health:
+      type: object
+      required: [status, database, timestamp]
+      properties:
+        status: { type: string, enum: [ok, degraded, ready, not_ready] }
+        database: { type: string, enum: [connected, unreachable] }
+        timestamp: { type: string, format: date-time }
+        version: { type: string, example: 1.0.0 }
+        uptimeSeconds: { type: number, example: 412.5 }
+        jobs:
+          type: object
+          properties:
+            pending: { type: integer }
+            running: { type: integer }
+            done: { type: integer }
+            failed: { type: integer }
+
+    AuthorSummary:
+      type: object
+      required: [id, name, username, bio, avatarUrl]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        username: { type: string }
+        bio: { type: string }
+        avatarUrl: { type: [string, "null"], format: uri }
+
+    SessionUser:
+      allOf:
+        - $ref: "#/components/schemas/AuthorSummary"
+        - type: object
+          required: [email, createdAt]
+          properties:
+            email: { type: string, format: email }
+            createdAt: { type: string, format: date-time }
+
+    TagSummary:
+      type: object
+      required: [name, slug]
+      properties:
+        name: { type: string }
+        slug: { type: string }
+
+    TrendingTag:
+      allOf:
+        - $ref: "#/components/schemas/TagSummary"
+        - type: object
+          required: [count]
+          properties:
+            count: { type: integer, minimum: 0 }
+
+    PostSummary:
+      type: object
+      required:
+        [id, slug, title, excerpt, coverImage, published, publishedAt, createdAt, updatedAt,
+         readingTime, author, tags, stats, viewer]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string, example: designing-calm-interfaces-a1b2c3 }
+        title: { type: string }
+        excerpt: { type: string }
+        snippet:
+          type: string
+          description: Search-only highlighted extract. Matches are wrapped in « and ».
+        coverImage: { type: [string, "null"], format: uri }
+        published: { type: boolean }
+        publishedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        readingTime: { type: integer, minimum: 1 }
+        author: { $ref: "#/components/schemas/AuthorSummary" }
+        tags:
+          type: array
+          items: { $ref: "#/components/schemas/TagSummary" }
+        stats:
+          type: object
+          required: [likes, comments, views]
+          properties:
+            likes: { type: integer }
+            comments: { type: integer }
+            views: { type: integer }
+        viewer:
+          type: object
+          required: [liked, bookmarked]
+          properties:
+            liked: { type: boolean }
+            bookmarked: { type: boolean }
+
+    PostDetail:
+      allOf:
+        - $ref: "#/components/schemas/PostSummary"
+        - type: object
+          required: [content]
+          properties:
+            content: { type: string, description: Markdown story body. }
+
+    PostListResponse:
+      type: object
+      required: [data, meta]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/PostSummary" }
+        meta:
+          $ref: "#/components/schemas/PaginationMeta"
+
+    PaginationMeta:
+      type: object
+      required: [page, limit, total, totalPages, hasMore]
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+        totalPages: { type: integer }
+        hasMore: { type: boolean }
+
+    PostInput:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 120 }
+        content: { type: string, maxLength: 100000, default: "" }
+        excerpt: { type: string, maxLength: 240, default: "" }
+        coverImage: { type: string, format: uri }
+        tags:
+          type: array
+          maxItems: 5
+          items: { type: string, minLength: 2, maxLength: 24 }
+        published: { type: boolean, default: false }
+
+    PostUpdateInput:
+      type: object
+      minProperties: 1
+      description: Any subset of PostInput fields must be provided.
+      properties:
+        title: { type: string, minLength: 1, maxLength: 120 }
+        content: { type: string, maxLength: 100000 }
+        excerpt: { type: string, maxLength: 240 }
+        coverImage: { type: string, format: uri }
+        tags:
+          type: array
+          maxItems: 5
+          items: { type: string, minLength: 2, maxLength: 24 }
+        published: { type: boolean }
+
+    CommentNode:
+      type: object
+      required: [id, content, createdAt, author, parentId, replies]
+      properties:
+        id: { type: string, format: uuid }
+        content: { type: string }
+        createdAt: { type: string, format: date-time }
+        author: { $ref: "#/components/schemas/AuthorSummary" }
+        parentId: { type: [string, "null"], format: uuid }
+        replies:
+          type: array
+          items: { $ref: "#/components/schemas/CommentNode" }
+
+    CommentListResponse:
+      type: object
+      required: [data, total]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/CommentNode" }
+        total: { type: integer }
+
+    UserProfileResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          allOf:
+            - $ref: "#/components/schemas/AuthorSummary"
+            - type: object
+              required: [createdAt, stats, viewer]
+              properties:
+                createdAt: { type: string, format: date-time }
+                stats:
+                  type: object
+                  required: [posts, followers, following]
+                  properties:
+                    posts: { type: integer }
+                    followers: { type: integer }
+                    following: { type: integer }
+                viewer:
+                  type: object
+                  required: [isFollowing, isSelf]
+                  properties:
+                    isFollowing: { type: boolean }
+                    isSelf: { type: boolean }
+
+    SessionInfo:
+      type: object
+      required: [id, current, userAgent, ip, createdAt, lastSeenAt, expiresAt]
+      properties:
+        id: { type: string, format: uuid }
+        current: { type: boolean }
+        userAgent: { type: [string, "null"] }
+        ip: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        lastSeenAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+
+    NotificationItem:
+      type: object
+      required: [id, type, read, createdAt, actor, post, comment]
+      properties:
+        id: { type: string, format: uuid }
+        type: { type: string, enum: [LIKE, COMMENT, REPLY, FOLLOW, NEW_POST] }
+        read: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        actor: { $ref: "#/components/schemas/AuthorSummary" }
+        post:
+          type: [object, "null"]
+          required: [slug, title]
+          properties:
+            slug: { type: string }
+            title: { type: string }
+        comment:
+          type: [object, "null"]
+          required: [id, excerpt]
+          properties:
+            id: { type: string, format: uuid }
+            excerpt: { type: string }
+
+    NotificationListResponse:
+      type: object
+      required: [data, meta, unreadCount]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/NotificationItem" }
+        meta: { $ref: "#/components/schemas/PaginationMeta" }
+        unreadCount: { type: integer, minimum: 0 }
+
+    SearchHit:
+      allOf:
+        - $ref: "#/components/schemas/PostSummary"
+        - type: object
+          required: [snippet]
+          properties:
+            snippet: { type: string }
+
+    SearchPerson:
+      allOf:
+        - $ref: "#/components/schemas/AuthorSummary"
+        - type: object
+          required: [stats]
+          properties:
+            stats:
+              type: object
+              required: [followers, posts]
+              properties:
+                followers: { type: integer }
+                posts: { type: integer }
+
+    SearchResponse:
+      type: object
+      required: [query, posts, people, tags, tookMs]
+      properties:
+        query: { type: string }
+        posts:
+          type: array
+          items: { $ref: "#/components/schemas/SearchHit" }
+        people:
+          type: array
+          items: { $ref: "#/components/schemas/SearchPerson" }
+        tags:
+          type: array
+          items: { $ref: "#/components/schemas/TrendingTag" }
+        tookMs: { type: number }
+
+    UploadResponse:
+      type: object
+      required: [upload]
+      properties:
+        upload:
+          type: object
+          required: [url, filename, contentType, size]
+          properties:
+            url: { type: string, format: uri }
+            filename: { type: string }
+            contentType: { type: string, enum: [image/png, image/jpeg, image/webp, image/gif] }
+            size: { type: integer }
