@@ -1,0 +1,32 @@
+# dependencies
+node_modules/
+
+# builds
+dist/
+coverage/
+*.tsbuildinfo
+.vite/
+
+# environment
+.env
+.env.*
+!.env.example
+!.env.test.example
+
+# logs
+*.log
+npm-debug.log*
+
+# editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# local uploads (served from UPLOAD_DIR)
+backend/uploads/
+
+# test output / playwright
+playwright-report/
+test-results/

@@ -1,0 +1,13 @@
+# Keep text files LF in the repository and in the working tree on every OS so
+# Windows checkouts stay byte-compatible with Linux containers and CI.
+* text=auto eol=lf
+
+# Binary assets (never normalize line endings)
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
