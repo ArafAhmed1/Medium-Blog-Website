@@ -7,6 +7,7 @@ import type {
   PostTab,
   UpdatePostPayload,
 } from "@inkwell/common";
+import { processJobs } from "../jobs/processor";
 import { enqueueJob } from "../jobs/queue";
 import { ApiError, type ErrorDetail } from "../lib/errors";
 import { searchPostIds } from "../lib/search";
@@ -247,6 +248,24 @@ async function resolveTagIds(tx: Prisma.TransactionClient, rawTags: string[]): P
   return tags.map((tag) => tag.id);
 }
 
+/**
+ * Delivers the follower fan-out immediately after publishing so serverless
+ * deployments without a resident worker still notify readers. The durable job
+ * row remains the source of truth: failures are retried by the worker/cron
+ * endpoint and the handler's dedupeKey makes repeat runs harmless.
+ */
+async function processJobsInline(prisma: PrismaClient): Promise<void> {
+  try {
+    await processJobs(prisma, { workerId: "inline-publish", batchSize: 5 });
+  } catch (error) {
+    console.error(
+      `Inline job processing failed; a worker or cron run will retry: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
+}
+
 function assertPublishable(input: { title: string; content: string }): void {
   const issues: ErrorDetail[] = [];
   if (input.title.trim().length < 3) {
@@ -298,9 +317,8 @@ export async function createPost(
   });
 
   if (shouldPublish) {
-    // Fan-out happens off the request path; the worker announces the story to
-    // followers and the unique dedupeKeys make retries harmless.
     await enqueueJob(prisma, "notify-followers", { postId: created.id, authorId });
+    await processJobsInline(prisma);
   }
 
   return getPostBySlug(prisma, created.slug, { viewerId: authorId, incrementView: false });
@@ -370,6 +388,7 @@ export async function updatePost(
 
   if (!existing.published && nextPublished) {
     await enqueueJob(prisma, "notify-followers", { postId: existing.id, authorId: userId });
+    await processJobsInline(prisma);
   }
 
   return getPostBySlug(prisma, slug, { viewerId: userId, incrementView: false });

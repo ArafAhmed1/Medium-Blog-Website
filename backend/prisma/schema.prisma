@@ -2,7 +2,10 @@
 // Docs: https://pris.ly/d/prisma-schema
 
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  // "native" covers local development/CI; Vercel's Node runtime is Amazon
+  // Linux with OpenSSL 3, so the Linux engine must be generated too.
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
 }
 
 datasource db {
@@ -194,6 +197,17 @@ enum JobStatus {
   RUNNING
   DONE
   FAILED
+}
+
+/// Validated cover images and avatars. Stored in Postgres instead of on disk
+/// so deployments on ephemeral/serverless filesystems (such as Vercel) work.
+model Upload {
+  id          String   @id @default(uuid())
+  filename    String   @unique
+  contentType String   @db.VarChar(64)
+  size        Int
+  data        Bytes
+  createdAt   DateTime @default(now())
 }
 
 /// Durable transactional-outbox style job queue. Workers claim batches with

@@ -2,8 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Prisma, PrismaClient } from "@prisma/client";
 import type { PostDetail, SessionUser, SignupInput } from "@inkwell/common";
@@ -51,6 +50,8 @@ if (!jwtSecret || jwtSecret.length < 32) {
   throw new Error("Integration tests need a JWT_SECRET of at least 32 characters (backend/.env.test).");
 }
 
+export const TEST_CRON_SECRET = "inkwell-integration-cron-secret";
+
 export const testConfig: AppConfig = {
   ...loadConfig({
     ...process.env,
@@ -61,10 +62,9 @@ export const testConfig: AppConfig = {
     COOKIE_SECURE: "false",
     RATE_LIMIT_ENABLED: "false",
     BCRYPT_ROUNDS: "4",
+    CRON_SECRET: TEST_CRON_SECRET,
   }),
   rateLimitEnabled: false,
-  // Keep uploads out of the repository and isolated between test runs.
-  uploadDir: join(tmpdir(), "inkwell-test-uploads"),
 };
 
 export const prisma: PrismaClient = createPrismaClient(databaseUrl, false);
@@ -118,6 +118,7 @@ const APPLICATION_TABLES = [
   "Notification",
   "PostView",
   "Job",
+  "Upload",
 ] as const;
 
 /**

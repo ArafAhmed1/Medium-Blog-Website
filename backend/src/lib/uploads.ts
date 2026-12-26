@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 
 export const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 
@@ -64,13 +62,4 @@ export function detectImageType(data: Uint8Array): DetectedImage | null {
 
 export function newUploadFilename(image: DetectedImage): string {
   return `${randomUUID()}.${image.ext}`;
-}
-
-export async function saveUpload(
-  uploadDir: string,
-  filename: string,
-  data: Uint8Array,
-): Promise<void> {
-  await mkdir(uploadDir, { recursive: true });
-  await writeFile(join(uploadDir, filename), data);
 }

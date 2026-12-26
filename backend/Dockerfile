@@ -28,7 +28,6 @@ FROM base AS runtime
 ENV NODE_ENV=production
 RUN apk add --no-cache tini
 COPY --from=build /app /app
-RUN mkdir -p /data/uploads && chown -R node:node /data
 USER node
 EXPOSE 8787
 ENTRYPOINT ["/sbin/tini", "--"]

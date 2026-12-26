@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import cookieParser from "cookie-parser";
@@ -14,6 +14,8 @@ import helmet from "helmet";
 import { Prisma } from "@prisma/client";
 import { ZodError } from "zod";
 import type { AppConfig } from "./config";
+import { processJobs } from "./jobs/processor";
+import { enqueueJob } from "./jobs/queue";
 import { ApiError, validationError } from "./lib/errors";
 import { incCounter, observeHistogram, renderMetrics } from "./lib/metrics";
 import {
@@ -449,9 +451,29 @@ export function createApp({ prisma, config, logger }: CreateAppOptions): Express
 
   /* -------------------------------- API docs -------------------------------- */
 
+  const openApiCandidates = [
+    // Vercel bundles the function from the repository root.
+    join(process.cwd(), "backend", "openapi.yaml"),
+    // Running from backend/ (tsx, vitest) or a repository-root process.
+    join(process.cwd(), "openapi.yaml"),
+    join(process.cwd(), "..", "openapi.yaml"),
+  ];
+
+  const readOpenApiSpec = async (): Promise<string> => {
+    let lastError: unknown;
+    for (const candidate of openApiCandidates) {
+      try {
+        return await readFile(candidate, "utf8");
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error("openapi.yaml was not found.");
+  };
+
   let openapiCache: Promise<string> | null = null;
   const loadOpenApi = (): Promise<string> => {
-    openapiCache ??= readFile(new URL("../openapi.yaml", import.meta.url), "utf8");
+    openapiCache ??= readOpenApiSpec();
     return openapiCache;
   };
 
@@ -481,10 +503,11 @@ export function createApp({ prisma, config, logger }: CreateAppOptions): Express
       next(ApiError.notFound("That image doesn't exist."));
       return;
     }
-    let data: Buffer;
-    try {
-      data = await readFile(join(config.uploadDir, filename));
-    } catch {
+    const upload = await prisma.upload.findUnique({
+      where: { filename },
+      select: { data: true },
+    });
+    if (!upload) {
       next(ApiError.notFound("That image doesn't exist."));
       return;
     }
@@ -492,7 +515,50 @@ export function createApp({ prisma, config, logger }: CreateAppOptions): Express
     res.setHeader("Content-Type", IMAGE_CONTENT_TYPES[ext] ?? "application/octet-stream");
     res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-    res.send(data);
+    res.send(Buffer.from(upload.data));
+  });
+
+  /* ----------------------------- Scheduled jobs ----------------------------- */
+
+  const isAuthorizedCronRequest = (req: Request): boolean => {
+    const secret = config.cronSecret;
+    if (!secret) return false;
+    const match = /^Bearer\s+(.+)$/i.exec(req.get("authorization") ?? "");
+    if (!match) return false;
+    const provided = Buffer.from(match[1] ?? "");
+    const expected = Buffer.from(secret);
+    return provided.length === expected.length && timingSafeEqual(provided, expected);
+  };
+
+  app.get("/api/cron/jobs", async (req, res, next) => {
+    if (!isAuthorizedCronRequest(req)) {
+      next(ApiError.unauthorized("Cron requests need Authorization: Bearer <CRON_SECRET>."));
+      return;
+    }
+
+    try {
+      // Daily housekeeping plus any pending/retryable jobs. Inline publish
+      // processing handles the happy path; this endpoint provides retries and
+      // scheduled maintenance on serverless deployments without a worker.
+      await enqueueJob(prisma, "prune-post-views", {});
+      let claimed = 0;
+      let succeeded = 0;
+      let failed = 0;
+      for (let round = 0; round < 5; round += 1) {
+        const result = await processJobs(prisma, {
+          workerId: `cron-${randomUUID().slice(0, 8)}`,
+          batchSize: 25,
+        });
+        claimed += result.claimed;
+        succeeded += result.succeeded;
+        failed += result.failed;
+        if (result.claimed === 0) break;
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ status: "ok", claimed, succeeded, failed });
+    } catch (error) {
+      next(error);
+    }
   });
 
   /* --------------------------------- Routes --------------------------------- */

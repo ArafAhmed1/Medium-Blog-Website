@@ -12,6 +12,7 @@ coverage/
 .env.*
 !.env.example
 !.env.test.example
+!.env.vercel.example
 
 # logs
 *.log
@@ -23,9 +24,6 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
-
-# local uploads (served from UPLOAD_DIR)
-backend/uploads/
 
 # test output / playwright
 playwright-report/

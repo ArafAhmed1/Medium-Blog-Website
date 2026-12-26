@@ -6,7 +6,6 @@ import {
   MAX_UPLOAD_BYTES,
   detectImageType,
   newUploadFilename,
-  saveUpload,
 } from "../lib/uploads";
 import { createOptionalAuth, createRequireAuth } from "../middleware/auth";
 import { rateLimit } from "../middleware/rateLimit";
@@ -78,7 +77,14 @@ export function createUploadRouter(deps: AppDeps): Router {
       }
 
       const filename = newUploadFilename(detected);
-      await saveUpload(config.uploadDir, filename, buffer);
+      await deps.prisma.upload.create({
+        data: {
+          filename,
+          contentType: detected.contentType,
+          size: buffer.byteLength,
+          data: Buffer.from(buffer),
+        },
+      });
 
       const response: UploadResponse = {
         upload: {

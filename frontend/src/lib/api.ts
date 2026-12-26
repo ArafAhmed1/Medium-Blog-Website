@@ -53,19 +53,29 @@ async function parseResponse<T>(response: Response): Promise<T> {
   if (response.status === 204) return undefined as T;
 
   let payload: unknown = null;
+  let parsed = true;
   try {
     payload = await response.json();
   } catch {
+    parsed = false;
     payload = null;
   }
 
   if (!response.ok) {
-    const error = (payload as ApiErrorPayload | null)?.error;
+    const error = parsed ? (payload as ApiErrorPayload | null)?.error : undefined;
     throw new ApiError(
       response.status,
       error?.code ?? "REQUEST_FAILED",
       error?.message ?? "Something went wrong. Please try again.",
       error?.details ?? [],
+    );
+  }
+
+  if (!parsed) {
+    throw new ApiError(
+      response.status,
+      "INVALID_RESPONSE",
+      "The server returned an unexpected response. Please try again.",
     );
   }
 

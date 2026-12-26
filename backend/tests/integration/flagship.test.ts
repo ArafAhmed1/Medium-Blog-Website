@@ -1,5 +1,3 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type {
   ApiErrorPayload,
@@ -23,6 +21,7 @@ import {
   resetDatabase,
   signUp,
   testConfig,
+  TEST_CRON_SECRET,
   type ApiResult,
   type TestUser,
 } from "./helpers";
@@ -641,9 +640,9 @@ describe("Inkwell flagship platform", () => {
       await prisma.postView.create({ data: { postId, viewerKey: "fresh-viewer", createdAt: recent } });
       await enqueueJob(prisma, "prune-post-views", {});
 
-      // Two ready jobs: the publish notification from createPostAs + the prune job.
+      // The publish notification was already delivered inline; only the prune job is left.
       const result = await processJobs(prisma, { workerId: "test-prune-worker", batchSize: 10 });
-      expect(result).toEqual({ claimed: 2, succeeded: 2, failed: 0 });
+      expect(result).toEqual({ claimed: 1, succeeded: 1, failed: 0 });
 
       const remainingKeys = (
         await prisma.postView.findMany({ where: { postId }, select: { viewerKey: true } })
@@ -688,39 +687,30 @@ describe("Inkwell flagship platform", () => {
       // Creating a draft must not enqueue anything.
       await createPostAs(author, { title: "Still A Draft", content: "Nothing to announce yet.", published: false });
 
-      // Publishing enqueues exactly one pending notify-followers job.
+      // Publishing enqueues exactly one notify-followers job and processes it
+      // inline, so notifications are delivered even without a resident worker.
       const queued = await prisma.job.findMany();
       expect(queued).toHaveLength(1);
       expect(queued[0]).toMatchObject({
         kind: "notify-followers",
-        status: "PENDING",
-        attempts: 0,
+        status: "DONE",
+        attempts: 1,
         maxAttempts: 5,
+        lockedAt: null,
+        lockedBy: null,
+        lastError: null,
       });
       expect(queued[0]?.payload).toEqual({ postId: post.id, authorId: author.user.id });
+      expect(queued[0]?.completedAt).not.toBeNull();
 
-      // Nothing is delivered until a worker runs.
+      // Followers receive exactly one NEW_POST notification each; nobody else does.
       expect(
         (
           await api<UnreadCountResponse>("/api/v1/notifications/unread-count", {
             cookie: firstFollower.cookie,
           })
         ).body.unreadCount,
-      ).toBe(0);
-
-      const firstRun = await processJobs(prisma, { workerId: "test-worker-a", batchSize: 10 });
-      expect(firstRun).toEqual({ claimed: 1, succeeded: 1, failed: 0 });
-      const done = await prisma.job.findFirstOrThrow();
-      expect(done).toMatchObject({
-        status: "DONE",
-        attempts: 1,
-        lockedAt: null,
-        lockedBy: null,
-        lastError: null,
-      });
-      expect(done.completedAt).not.toBeNull();
-
-      // Followers receive exactly one NEW_POST notification each; nobody else does.
+      ).toBe(1);
       for (const follower of [firstFollower, secondFollower]) {
         const inbox = await api<NotificationListResponse>("/api/v1/notifications", {
           cookie: follower.cookie,
@@ -766,7 +756,10 @@ describe("Inkwell flagship platform", () => {
         ].sort(),
       );
 
-      // Re-running the job (at-least-once delivery) is harmless thanks to dedupeKey.
+      // A later worker pass has nothing left to claim; re-running the job
+      // (at-least-once delivery) is harmless thanks to dedupeKey.
+      const noWork = await processJobs(prisma, { workerId: "test-worker-a", batchSize: 10 });
+      expect(noWork).toEqual({ claimed: 0, succeeded: 0, failed: 0 });
       await enqueueJob(prisma, "notify-followers", { postId: post.id, authorId: author.user.id });
       const replay = await processJobs(prisma, { workerId: "test-worker-b", batchSize: 10 });
       expect(replay).toEqual({ claimed: 1, succeeded: 1, failed: 0 });
@@ -779,22 +772,20 @@ describe("Inkwell flagship platform", () => {
         ).body.unreadCount,
       ).toBe(1);
 
-      // Unpublishing before the worker runs cancels the announcement.
-      const retracted = await createPostAs(author, {
+      // A queued announcement for a story that is no longer published is a no-op.
+      const draft = await createPostAs(author, {
         title: "Published By Mistake",
         content:
-          "This story was published and then pulled back before the follower fan-out job had a chance to run.",
+          "This story was queued for a follower fan-out but pulled back to draft before the job ran.",
+        published: false,
       });
-      const unpublish = await api<{ post: PostDetail }>(`/api/v1/posts/${retracted.slug}`, {
-        method: "PUT",
-        cookie: author.cookie,
-        body: { published: false },
+      await enqueueJob(prisma, "notify-followers", {
+        postId: draft.id,
+        authorId: author.user.id,
       });
-      expect(unpublish.status).toBe(200);
-      expect(unpublish.body.post.published).toBe(false);
       const cancelled = await processJobs(prisma, { workerId: "test-worker-c", batchSize: 10 });
       expect(cancelled).toEqual({ claimed: 1, succeeded: 1, failed: 0 });
-      expect(await prisma.notification.count({ where: { postId: retracted.id } })).toBe(0);
+      expect(await prisma.notification.count({ where: { postId: draft.id } })).toBe(0);
       expect(
         (
           await api<UnreadCountResponse>("/api/v1/notifications/unread-count", {
@@ -840,6 +831,43 @@ describe("Inkwell flagship platform", () => {
 
       const healthAfter = await api<{ jobs: Record<string, number> }>("/api/v1/health");
       expect(healthAfter.body.jobs).toEqual({ pending: 0, running: 0, done: 3, failed: 1 });
+    });
+
+    it("drains pending jobs and schedules housekeeping through the protected cron endpoint", async () => {
+      const author = await signUp({ name: "Cora Cron" });
+      const reader = await signUp({ name: "Remy Reader" });
+      const post = await createPostAs(author, { title: "Cron Housekeeping" });
+
+      const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+      await prisma.postView.create({
+        data: { postId: post.id, viewerKey: "cron-stale-viewer", createdAt: old },
+      });
+      await enqueueJob(prisma, "prune-post-views", {});
+
+      const anonymous = await api<ApiErrorPayload>("/api/cron/jobs");
+      expect(anonymous.status).toBe(401);
+      const wrongSecret = await api<ApiErrorPayload>("/api/cron/jobs", {
+        headers: { authorization: `Bearer ${"x".repeat(TEST_CRON_SECRET.length)}` },
+      });
+      expect(wrongSecret.status).toBe(401);
+
+      const run = await api<{ status: string; claimed: number; succeeded: number; failed: number }>(
+        "/api/cron/jobs",
+        { headers: { authorization: `Bearer ${TEST_CRON_SECRET}` } },
+      );
+      expect(run.status).toBe(200);
+      // The manually queued prune job plus the one the cron endpoint schedules.
+      expect(run.body).toEqual({ status: "ok", claimed: 2, succeeded: 2, failed: 0 });
+      expect(run.headers.get("cache-control")).toBe("no-store");
+      expect(
+        await prisma.postView.count({ where: { viewerKey: "cron-stale-viewer" } }),
+      ).toBe(0);
+      const jobs = await prisma.job.groupBy({ by: ["status"], _count: { _all: true } });
+      expect(jobs).toEqual([{ _count: { _all: 2 }, status: "DONE" }]);
+
+      // The reader's account and the author's post were untouched by the run.
+      expect((await api<{ post: PostDetail }>(`/api/v1/posts/${post.slug}`, { cookie: reader.cookie })).status).toBe(200);
+      expect(author.user.id).toBeTruthy();
     });
   });
 
@@ -975,134 +1003,131 @@ describe("Inkwell flagship platform", () => {
   /* ------------------------------------------------------------------------ */
 
   describe("image uploads", () => {
-    it("validates magic bytes, size, and auth, then serves uploaded images", async () => {
+    it("validates magic bytes, size, and auth, then serves uploaded images from Postgres", async () => {
       const writer = await signUp({ name: "Uma Uploader" });
-      const savedFiles: string[] = [];
 
-      try {
-        // Anonymous uploads are rejected.
-        const anon = await uploadForm(null, fileForm(PNG_BYTES, "cover.png", "image/png"));
-        expect(anon.status).toBe(401);
+      // Anonymous uploads are rejected.
+      const anon = await uploadForm(null, fileForm(PNG_BYTES, "cover.png", "image/png"));
+      expect(anon.status).toBe(401);
 
-        // Non-multipart requests are rejected with a clear error.
-        const notMultipart = await api<ApiErrorPayload>("/api/v1/uploads/image", {
-          method: "POST",
-          cookie: writer.cookie,
-          body: { file: "not really a file" },
-        });
-        expect(notMultipart.status).toBe(422);
-        expect(notMultipart.body.error.code).toBe("INVALID_UPLOAD");
+      // Non-multipart requests are rejected with a clear error.
+      const notMultipart = await api<ApiErrorPayload>("/api/v1/uploads/image", {
+        method: "POST",
+        cookie: writer.cookie,
+        body: { file: "not really a file" },
+      });
+      expect(notMultipart.status).toBe(422);
+      expect(notMultipart.body.error.code).toBe("INVALID_UPLOAD");
 
-        // Missing / empty files are rejected.
-        const missing = await uploadForm(writer.cookie, new FormData());
-        expect(missing.status).toBe(422);
-        expect(missing.body.error?.code).toBe("MISSING_FILE");
-        const empty = await uploadForm(
-          writer.cookie,
-          fileForm(new Uint8Array(0), "empty.png", "image/png"),
-        );
-        expect(empty.status).toBe(422);
-        expect(empty.body.error?.code).toBe("EMPTY_FILE");
+      // Missing / empty files are rejected.
+      const missing = await uploadForm(writer.cookie, new FormData());
+      expect(missing.status).toBe(422);
+      expect(missing.body.error?.code).toBe("MISSING_FILE");
+      const empty = await uploadForm(
+        writer.cookie,
+        fileForm(new Uint8Array(0), "empty.png", "image/png"),
+      );
+      expect(empty.status).toBe(422);
+      expect(empty.body.error?.code).toBe("EMPTY_FILE");
 
-        // Content sniffing defeats disguised payloads (SVG/HTML/plain text named .png).
-        const svg = new TextEncoder().encode(
-          '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
-        );
-        const disguised = await uploadForm(
-          writer.cookie,
-          fileForm(svg, "evil.png", "image/png"),
-        );
-        expect(disguised.status).toBe(422);
-        expect(disguised.body.error?.code).toBe("UNSUPPORTED_IMAGE");
-        const text = await uploadForm(
-          writer.cookie,
-          fileForm(new TextEncoder().encode("just some text"), "notes.jpg", "image/jpeg"),
-        );
-        expect(text.status).toBe(422);
-        expect(text.body.error?.code).toBe("UNSUPPORTED_IMAGE");
+      // Content sniffing defeats disguised payloads (SVG/HTML/plain text named .png).
+      const svg = new TextEncoder().encode(
+        '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      );
+      const disguised = await uploadForm(
+        writer.cookie,
+        fileForm(svg, "evil.png", "image/png"),
+      );
+      expect(disguised.status).toBe(422);
+      expect(disguised.body.error?.code).toBe("UNSUPPORTED_IMAGE");
+      const text = await uploadForm(
+        writer.cookie,
+        fileForm(new TextEncoder().encode("just some text"), "notes.jpg", "image/jpeg"),
+      );
+      expect(text.status).toBe(422);
+      expect(text.body.error?.code).toBe("UNSUPPORTED_IMAGE");
 
-        // Oversized files (2 MB + 1 byte) are rejected before touching disk.
-        const oversized = new Uint8Array(2 * 1024 * 1024 + 1);
-        oversized.set(PNG_BYTES);
-        const tooLarge = await uploadForm(
-          writer.cookie,
-          fileForm(oversized, "huge.png", "image/png"),
-        );
-        expect(tooLarge.status).toBe(413);
-        expect(tooLarge.body.error?.code).toBe("FILE_TOO_LARGE");
+      // Oversized files (2 MB + 1 byte) are rejected before touching the database.
+      const oversized = new Uint8Array(2 * 1024 * 1024 + 1);
+      oversized.set(PNG_BYTES);
+      const tooLarge = await uploadForm(
+        writer.cookie,
+        fileForm(oversized, "huge.png", "image/png"),
+      );
+      expect(tooLarge.status).toBe(413);
+      expect(tooLarge.body.error?.code).toBe("FILE_TOO_LARGE");
+      expect(await prisma.upload.count()).toBe(0);
 
-        // A real PNG signature is accepted and written to the upload directory.
-        const png = await uploadForm(writer.cookie, fileForm(PNG_BYTES, "cover.png", "image/png"));
-        expect(png.status).toBe(201);
-        const upload = png.body.upload;
-        expect(upload).toBeDefined();
-        expect(upload?.contentType).toBe("image/png");
-        expect(upload?.size).toBe(PNG_BYTES.byteLength);
-        expect(upload?.filename).toMatch(/^[0-9a-f-]{36}\.png$/);
-        expect(upload?.url).toBe(`${testConfig.publicApiUrl}/uploads/${upload?.filename}`);
-        const savedPath = join(testConfig.uploadDir, upload?.filename ?? "");
-        savedFiles.push(savedPath);
-        expect(existsSync(savedPath)).toBe(true);
-        expect(readFileSync(savedPath).byteLength).toBe(PNG_BYTES.byteLength);
+      // A real PNG signature is accepted and stored in the Upload table.
+      const png = await uploadForm(writer.cookie, fileForm(PNG_BYTES, "cover.png", "image/png"));
+      expect(png.status).toBe(201);
+      const upload = png.body.upload;
+      expect(upload).toBeDefined();
+      expect(upload?.contentType).toBe("image/png");
+      expect(upload?.size).toBe(PNG_BYTES.byteLength);
+      expect(upload?.filename).toMatch(/^[0-9a-f-]{36}\.png$/);
+      expect(upload?.url).toBe(`${testConfig.publicApiUrl}/uploads/${upload?.filename}`);
+      const stored = await prisma.upload.findUniqueOrThrow({
+        where: { filename: upload?.filename ?? "" },
+      });
+      expect(stored.contentType).toBe("image/png");
+      expect(stored.size).toBe(PNG_BYTES.byteLength);
+      expect(new Uint8Array(stored.data)).toEqual(PNG_BYTES);
 
-        // Other supported formats are detected from their own magic bytes.
-        const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
-        const jpeg = await uploadForm(writer.cookie, fileForm(jpegBytes, "photo.bin", "application/octet-stream"));
-        expect(jpeg.status).toBe(201);
-        expect(jpeg.body.upload?.contentType).toBe("image/jpeg");
-        expect(jpeg.body.upload?.filename.endsWith(".jpg")).toBe(true);
-        if (jpeg.body.upload) savedFiles.push(join(testConfig.uploadDir, jpeg.body.upload.filename));
+      // Other supported formats are detected from their own magic bytes.
+      const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
+      const jpeg = await uploadForm(writer.cookie, fileForm(jpegBytes, "photo.bin", "application/octet-stream"));
+      expect(jpeg.status).toBe(201);
+      expect(jpeg.body.upload?.contentType).toBe("image/jpeg");
+      expect(jpeg.body.upload?.filename.endsWith(".jpg")).toBe(true);
 
-        // WebP requires both RIFF and WEBP markers.
-        const fakeRiff = new Uint8Array(16);
-        fakeRiff.set(new TextEncoder().encode("RIFF"), 0);
-        fakeRiff.set(new TextEncoder().encode("WAVE"), 8);
-        const notWebp = await uploadForm(writer.cookie, fileForm(fakeRiff, "sound.webp", "image/webp"));
-        expect(notWebp.status).toBe(422);
-        expect(notWebp.body.error?.code).toBe("UNSUPPORTED_IMAGE");
-        const webpBytes = new Uint8Array(16);
-        webpBytes.set(new TextEncoder().encode("RIFF"), 0);
-        webpBytes.set(new TextEncoder().encode("WEBP"), 8);
-        const webp = await uploadForm(writer.cookie, fileForm(webpBytes, "pic.webp", "image/webp"));
-        expect(webp.status).toBe(201);
-        expect(webp.body.upload?.contentType).toBe("image/webp");
-        if (webp.body.upload) savedFiles.push(join(testConfig.uploadDir, webp.body.upload.filename));
+      // WebP requires both RIFF and WEBP markers.
+      const fakeRiff = new Uint8Array(16);
+      fakeRiff.set(new TextEncoder().encode("RIFF"), 0);
+      fakeRiff.set(new TextEncoder().encode("WAVE"), 8);
+      const notWebp = await uploadForm(writer.cookie, fileForm(fakeRiff, "sound.webp", "image/webp"));
+      expect(notWebp.status).toBe(422);
+      expect(notWebp.body.error?.code).toBe("UNSUPPORTED_IMAGE");
+      const webpBytes = new Uint8Array(16);
+      webpBytes.set(new TextEncoder().encode("RIFF"), 0);
+      webpBytes.set(new TextEncoder().encode("WEBP"), 8);
+      const webp = await uploadForm(writer.cookie, fileForm(webpBytes, "pic.webp", "image/webp"));
+      expect(webp.status).toBe(201);
+      expect(webp.body.upload?.contentType).toBe("image/webp");
+      expect(await prisma.upload.count()).toBe(3);
 
-        // Uploaded URLs are accepted as story covers and profile avatars.
-        const post = await createPostAs(writer, {
-          title: "A Story With A Cover",
-          coverImage: upload?.url ?? "",
-          content:
-            "Cover images are validated by URL on save and by magic bytes when uploaded to the server.",
-        });
-        expect(post.coverImage).toBe(upload?.url);
+      // Uploaded URLs are accepted as story covers and profile avatars.
+      const post = await createPostAs(writer, {
+        title: "A Story With A Cover",
+        coverImage: upload?.url ?? "",
+        content:
+          "Cover images are validated by URL on save and by magic bytes when uploaded to the server.",
+      });
+      expect(post.coverImage).toBe(upload?.url);
 
-        const profile = await api<{ user: SessionUser }>("/api/v1/users/me", {
-          method: "PATCH",
-          cookie: writer.cookie,
-          body: { avatarUrl: jpeg.body.upload?.url ?? "" },
-        });
-        expect(profile.status).toBe(200);
-        expect(profile.body.user.avatarUrl).toBe(jpeg.body.upload?.url);
+      const profile = await api<{ user: SessionUser }>("/api/v1/users/me", {
+        method: "PATCH",
+        cookie: writer.cookie,
+        body: { avatarUrl: jpeg.body.upload?.url ?? "" },
+      });
+      expect(profile.status).toBe(200);
+      expect(profile.body.user.avatarUrl).toBe(jpeg.body.upload?.url);
 
-        // Uploads are served back with immutable caching, nosniff, and CORP for CDN use.
-        const served = await request(`/uploads/${upload?.filename ?? ""}`);
-        expect(served.status).toBe(200);
-        expect(served.headers.get("content-type")).toBe("image/png");
-        expect(served.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
-        expect(served.headers.get("x-content-type-options")).toBe("nosniff");
-        expect(served.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
-        expect(new Uint8Array(await served.arrayBuffer())).toEqual(PNG_BYTES);
+      // Uploads are served back with immutable caching, nosniff, and CORP for CDN use.
+      const served = await request(`/uploads/${upload?.filename ?? ""}`);
+      expect(served.status).toBe(200);
+      expect(served.headers.get("content-type")).toBe("image/png");
+      expect(served.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+      expect(served.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(served.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
+      expect(new Uint8Array(await served.arrayBuffer())).toEqual(PNG_BYTES);
 
-        // Path traversal and unknown files are 404s, never disk reads.
-        expect((await request(`/uploads/${encodeURIComponent("../package.json")}`)).status).toBe(404);
-        const unknown = await api<ApiErrorPayload>(
-          "/uploads/00000000-0000-4000-8000-000000000000.png",
-        );
-        expect(unknown.status).toBe(404);
-      } finally {
-        for (const file of savedFiles) rmSync(file, { force: true });
-      }
+      // Path traversal and unknown files are 404s, never storage lookups.
+      expect((await request(`/uploads/${encodeURIComponent("../package.json")}`)).status).toBe(404);
+      const unknown = await api<ApiErrorPayload>(
+        "/uploads/00000000-0000-4000-8000-000000000000.png",
+      );
+      expect(unknown.status).toBe(404);
     });
   });
 

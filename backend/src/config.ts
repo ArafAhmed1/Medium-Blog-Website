@@ -1,5 +1,3 @@
-import { resolve } from "node:path";
-
 export interface AppConfig {
   nodeEnv: "development" | "production" | "test";
   port: number;
@@ -14,8 +12,8 @@ export interface AppConfig {
   appUrl: string;
   /** Public URL of this API, used to build absolute upload URLs. */
   publicApiUrl: string;
-  /** Directory where uploaded images are stored on disk. */
-  uploadDir: string;
+  /** Shared secret for the scheduled job endpoint (Vercel Cron); null disables it. */
+  cronSecret: string | null;
   /** How often the background worker polls the job table when idle. */
   workerPollMs: number;
 }
@@ -99,6 +97,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error("BCRYPT_ROUNDS must be at least 12 in production.");
   }
 
+  const cronSecret = (env.CRON_SECRET ?? "").trim();
+  if (cronSecret && cronSecret.length < 16) {
+    throw new Error("CRON_SECRET must be at least 16 characters when configured.");
+  }
+
   return {
     nodeEnv,
     port,
@@ -114,7 +117,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       `http://localhost:${port}`,
       "PUBLIC_API_URL",
     ),
-    uploadDir: resolve((env.UPLOAD_DIR ?? "").trim() || "uploads"),
+    cronSecret: cronSecret || null,
     workerPollMs: parsePositiveInt(env.WORKER_POLL_MS, 2000, "WORKER_POLL_MS", 50, 60_000),
   };
 }

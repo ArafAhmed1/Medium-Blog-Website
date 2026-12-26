@@ -1,6 +1,3 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   IMAGE_CONTENT_TYPES,
@@ -8,7 +5,6 @@ import {
   UPLOAD_FILENAME_REGEX,
   detectImageType,
   newUploadFilename,
-  saveUpload,
 } from "../../src/lib/uploads";
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
@@ -65,17 +61,3 @@ describe("upload filenames", () => {
   });
 });
 
-describe("saveUpload", () => {
-  it("creates the upload directory and writes the exact bytes", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "inkwell-upload-unit-"));
-    try {
-      const target = join(dir, "nested");
-      const filename = newUploadFilename({ ext: "png", contentType: "image/png" });
-      await saveUpload(target, filename, PNG);
-      const written = await readFile(join(target, filename));
-      expect(new Uint8Array(written)).toEqual(PNG);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-});

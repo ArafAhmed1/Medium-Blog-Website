@@ -13,6 +13,7 @@ describe("loadConfig", () => {
     expect(config.cookieSameSite).toBe("Lax");
     expect(config.cookieSecure).toBe(false);
     expect(config.rateLimitEnabled).toBe(true);
+    expect(config.cronSecret).toBeNull();
   });
 
   it("requires an explicit JWT secret in production", () => {
@@ -89,27 +90,34 @@ describe("loadConfig", () => {
     expect(loadConfig({ RATE_LIMIT_ENABLED: "true" }).rateLimitEnabled).toBe(true);
   });
 
-  it("derives public URLs and the upload directory with safe defaults", () => {
+  it("derives public URLs and worker poll intervals with safe defaults", () => {
     const defaults = loadConfig({});
     expect(defaults.appUrl).toBe("http://localhost:5173");
     expect(defaults.publicApiUrl).toBe("http://localhost:8787");
-    expect(defaults.uploadDir).toMatch(/uploads$/);
+    expect(defaults.cronSecret).toBeNull();
     expect(defaults.workerPollMs).toBe(2000);
 
     const custom = loadConfig({
       PORT: "9000",
       APP_URL: "https://inkwell.example.com/",
       PUBLIC_API_URL: "https://api.inkwell.example.com/",
-      UPLOAD_DIR: "var/media",
+      CRON_SECRET: "c".repeat(24),
       WORKER_POLL_MS: "500",
     });
     expect(custom.appUrl).toBe("https://inkwell.example.com");
     expect(custom.publicApiUrl).toBe("https://api.inkwell.example.com");
-    expect(custom.uploadDir).toMatch(/var[\\/]media$/);
+    expect(custom.cronSecret).toBe("c".repeat(24));
     expect(custom.workerPollMs).toBe(500);
 
     // PUBLIC_API_URL defaults to the API origin on a custom port.
     expect(loadConfig({ PORT: "9000" }).publicApiUrl).toBe("http://localhost:9000");
+  });
+
+  it("validates the optional cron secret", () => {
+    expect(loadConfig({ CRON_SECRET: "   " }).cronSecret).toBeNull();
+    expect(loadConfig({ CRON_SECRET: "16-char-secret!!" }).cronSecret).toBe("16-char-secret!!");
+    expect(() => loadConfig({ CRON_SECRET: "too-short" })).toThrow(/CRON_SECRET/);
+    expect(() => loadConfig({ CRON_SECRET: "s".repeat(15) })).toThrow(/CRON_SECRET/);
   });
 
   it("rejects invalid public URLs and worker poll intervals", () => {
