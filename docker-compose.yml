@@ -1,0 +1,89 @@
+# One-command local/production-like stack:
+#   docker compose up --build
+#   docker compose exec api npm run db:seed -w backend
+#
+# Web:   http://localhost:8080
+# API:   http://localhost:8787  (docs: http://localhost:8787/api/docs)
+#
+# Override defaults by exporting variables or creating a root `.env` file
+# (JWT_SECRET, CORS_ORIGIN, APP_URL, PUBLIC_API_URL, COOKIE_SECURE).
+name: inkwell
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: inkwell
+      POSTGRES_PASSWORD: inkwell
+      POSTGRES_DB: inkwell
+    ports:
+      - "5432:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inkwell -d inkwell"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    command: sh -c "npx prisma migrate deploy --schema backend/prisma/schema.prisma && exec node backend/dist/index.js"
+    environment: &backend-env
+      NODE_ENV: production
+      PORT: 8787
+      DATABASE_URL: postgresql://inkwell:inkwell@db:5432/inkwell?schema=public
+      JWT_SECRET: ${JWT_SECRET:-local-docker-secret-change-me-please-0123456789}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
+      COOKIE_SAMESITE: Lax
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      APP_URL: ${APP_URL:-http://localhost:8080}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8787}
+      UPLOAD_DIR: /data/uploads
+      WORKER_POLL_MS: 2000
+    ports:
+      - "8787:8787"
+    volumes:
+      - uploads_data:/data/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8787/health/ready >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    command: node backend/dist/worker.js
+    environment: *backend-env
+    depends_on:
+      api:
+        condition: service_healthy
+
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        # Empty keeps the SPA same-origin; nginx proxies /api, /uploads, and feeds.
+        VITE_API_URL: ""
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  db_data:
+  uploads_data:

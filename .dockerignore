@@ -1,0 +1,13 @@
+# Keep Docker build contexts small and secrets out of images.
+.git
+.github
+docs
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.test.example
+backend/uploads
+backend/tests
