@@ -51,7 +51,8 @@ jobs:
 
       - name: Apply migrations to public and test schemas
         run: |
-          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS inkwell_test;'
+          # psql rejects Prisma's `?schema=` query parameter, so drop it for schema creation.
+          psql "${DATABASE_URL%%\?*}" -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS inkwell_test;'
           npx prisma migrate deploy --schema backend/prisma/schema.prisma
           DATABASE_URL="$TEST_DATABASE_URL" npx prisma migrate deploy --schema backend/prisma/schema.prisma
 
