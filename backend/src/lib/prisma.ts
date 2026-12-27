@@ -44,6 +44,13 @@ export function createPrismaClient(databaseUrl: string, logQueries = false): Pri
   const client = new PrismaClient({
     datasourceUrl: databaseUrl,
     log: logQueries ? ["warn", "error"] : ["error"],
+    // Hosted/serverless Postgres (e.g. Neon) can add hundreds of milliseconds
+    // per statement. Prisma's defaults (2s wait / 5s transaction) are too tight
+    // for multi-statement interactive transactions such as tag upserts.
+    transactionOptions: {
+      maxWait: 10_000,
+      timeout: 15_000,
+    },
   });
   schemaByClient.set(client, schemaFromDatabaseUrl(databaseUrl));
   return client;
