@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api } from "./api";
+import { ApiError, api, resolveApiBase } from "./api";
 
 function mockFetch(response: Response) {
   const fetchMock = vi.fn().mockResolvedValue(response);
@@ -9,6 +9,23 @@ function mockFetch(response: Response) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("resolveApiBase", () => {
+  it("defaults to the same-origin API path", () => {
+    expect(resolveApiBase(undefined)).toBe("/api/v1");
+    expect(resolveApiBase("  ")).toBe("/api/v1");
+  });
+
+  it("ignores the legacy example placeholder host", () => {
+    expect(resolveApiBase("https://your-api-host.example.com/api/v1")).toBe("/api/v1");
+  });
+
+  it("keeps an explicitly configured API base", () => {
+    expect(resolveApiBase("https://api.inkwell.test/api/v1/")).toBe(
+      "https://api.inkwell.test/api/v1",
+    );
+  });
 });
 
 describe("api", () => {

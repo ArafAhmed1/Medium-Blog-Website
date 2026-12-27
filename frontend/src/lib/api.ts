@@ -1,7 +1,16 @@
 import type { ApiErrorPayload, UploadedFile, UploadResponse } from "@inkwell/common";
 
-const configuredBase = (import.meta.env.VITE_API_URL ?? "").trim().replace(/\/$/, "");
-const API_BASE = configuredBase || "/api/v1";
+const PLACEHOLDER_API_URL = /^https?:\/\/(?:www\.)?your-api-host\.example\.com(?:\/|$)/i;
+
+export function resolveApiBase(raw: string | undefined): string {
+  const configured = (raw ?? "").trim().replace(/\/$/, "");
+  // Treat the legacy .env.example placeholder as unset so a stale Vercel
+  // environment variable cannot point the same-origin deployment at a dead host.
+  if (!configured || PLACEHOLDER_API_URL.test(configured)) return "/api/v1";
+  return configured;
+}
+
+const API_BASE = resolveApiBase(import.meta.env.VITE_API_URL);
 
 export interface ApiErrorDetail {
   path: string;
