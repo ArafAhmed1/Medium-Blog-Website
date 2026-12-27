@@ -8,7 +8,7 @@ This document explains how Inkwell is put together, why the pieces are shaped th
 - **Operate it like a service**: health probes, metrics, structured logs, migrations, graceful shutdown, CI, container images.
 - **Correctness under retries and concurrency**: idempotent notification creation, `SKIP LOCKED` job claiming, session revocation, transactional toggles.
 - **One contract across the stack**: request/response shapes are validated by the same Zod schemas that type the client.
-- **Low operational surface**: one relational database holds application data, search indexes, sessions, notifications, and the job queue.
+- **Low operational surface**: one relational database holds application data, search indexes, sessions, notifications, the job queue, and uploaded image blobs — deployable entirely on Vercel with no separate backend host.
 
 Non-goals for this iteration: horizontal scale beyond a handful of API instances, multi-region writes, rich-text WYSIWYG editing, and a plugin system.
 
@@ -20,38 +20,32 @@ flowchart LR
         SPA["React SPA"]
     end
 
-    subgraph Edge
-        NGINX["nginx<br/>static + reverse proxy"]
-    end
-
-    subgraph Server["Node.js 22"]
-        API["Express 5 API"]
-        WORKER["Worker"]
+    subgraph Vercel["Single Vercel project"]
+        EDGE["Static SPA + rewrites<br/>/api · /uploads · feeds"]
+        API["Express 5 serverless function<br/>api/index.js → backend/dist/vercel/vercel.cjs"]
+        CRON["Daily Vercel Cron<br/>/api/cron/jobs"]
     end
 
     subgraph Storage
-        PG[("PostgreSQL<br/>tables · FTS · jobs")]
-        DISK[("UPLOAD_DIR")]
+        PG[("PostgreSQL<br/>tables · FTS · jobs · Upload blobs")]
     end
 
-    SPA --> NGINX --> API
+    SPA --> EDGE --> API
     API --> PG
-    API --> DISK
-    API -. enqueue .-> PG
-    WORKER --> PG
+    CRON -->|Bearer CRON_SECRET| API
 ```
 
-Three deployable processes run from one repository:
+The production target is a **single Vercel project** rooted at the repository:
 
-| Process | Entry point | Responsibility |
+| Piece | Entry point | Responsibility |
 | --- | --- | --- |
-| **API** | `backend/src/index.ts` → `dist/index.js` | Stateless HTTP service (Express 5 on Node's `http` server) |
-| **Worker** | `backend/src/worker.ts` → `dist/worker.js` | Polls the `Job` table and runs handlers (`notify-followers`, `prune-post-views`) |
-| **Web** | `frontend/dist` behind nginx | Static SPA plus same-origin reverse proxy for `/api`, `/uploads`, and feeds |
+| **Static SPA** | `frontend/dist` | Vite build served by Vercel; SPA fallback rewrite to `/index.html` |
+| **API function** | root `api/index.js` → `backend/dist/vercel/vercel.cjs` | Express 5 app wrapped as one Node serverless function (lazy config/Prisma init, reused across warm invocations) |
+| **Cron** | `vercel.json` → `GET /api/cron/jobs` | Daily housekeeping (`prune-post-views`) and retry drain, authenticated with `CRON_SECRET` |
 
-The API and worker share the codebase (`backend/src`) and database schema but start independently, so either can be scaled or restarted without the other. In `docker-compose.yml`, the API applies migrations before starting; the worker waits for the API healthcheck.
+Root `vercel.json` maps `/api/*`, `/uploads/*`, `/feed.xml`, `/sitemap.xml`, `/robots.txt`, `/metrics`, and `/health/*` to the function and everything else to the SPA. The backend is prebundled to CommonJS with `tsup` (`backend/tsup.vercel.config.ts`) during `npm run build:vercel` so Vercel only traces a plain JS entrypoint; `includeFiles` ships `backend/openapi.yaml` and the generated Prisma engine.
 
-Local development (`npm run dev`) runs the same topology on ports 8787 (API) and 5173 (Vite dev server, proxying `/api` and `/uploads` to the API).
+The same codebase remains self-hostable with Docker Compose: `backend/src/index.ts` → `dist/index.js` is the standalone Express server, `backend/src/worker.ts` → `dist/worker.js` polls the `Job` table, and the `frontend` image serves the SPA behind nginx with `/api`, `/uploads`, and feeds proxied to the API. Publish fan-out runs inline in both topologies; the standalone worker is optional and handles retries plus housekeeping. Local development (`npm run dev`) runs API port 8787, worker, and Vite dev server 5173 (proxying `/api` and `/uploads`).
 
 ## Data model
 
@@ -85,12 +79,14 @@ erDiagram
 | `Notification` | `type` enum (`LIKE`, `COMMENT`, `REPLY`, `FOLLOW`, `NEW_POST`), `recipientId`, `actorId`, optional `postId`/`commentId`, unique nullable `dedupeKey`, `readAt` |
 | `PostView` | Dedupe ledger: `(postId, viewerKey, createdAt)`; rows older than 30 days are pruned |
 | `Job` | `kind`, JSONB `payload`, `status` enum (`PENDING`, `RUNNING`, `DONE`, `FAILED`), `runAt`, `attempts`, `maxAttempts`, `lastError`, `lockedAt`, `lockedBy`, `completedAt` |
+| `Upload` | Validated raster image blob: unique `filename` (UUID + detected extension), `contentType`, `size`, `data bytea`, `createdAt` |
 
 Migrations are plain SQL under `backend/prisma/migrations/`:
 
 1. `20261225000000_init` — core publishing schema.
 2. `20261226000000_flagship_platform` — sessions, notifications, view dedupe, job queue, initial FTS functions/triggers and indexes.
 3. `20261226000001_schema_safe_fts` — rewrites the FTS trigger functions to use `TG_TABLE_SCHEMA` so the same migrations work in any Postgres schema (e.g., `inkwell_test`).
+4. `20261226000002_upload_blobs` — `Upload` table for Postgres-backed image storage (replaces local disk so serverless deployments work).
 
 ## API request lifecycle
 
@@ -138,7 +134,7 @@ Prisma's `?schema=` qualifies ORM queries, but it does not change the connection
 
 ### Durable queue on Postgres
 
-Publishing a story enqueues a `notify-followers` job in the same request (not in the same transaction — see trade-offs). The worker loop (`startWorker`) polls every `WORKER_POLL_MS` (2 s idle, 25 ms while busy).
+Publishing a story enqueues a `notify-followers` job in the same request (not in the same transaction — see trade-offs) and then processes the queue inline with a best-effort `processJobs` call, so followers are notified immediately even on serverless Vercel where no resident worker exists. Inline failures are logged and leave the durable job `PENDING` for retry. The standalone worker loop (`startWorker`, Docker/self-host) polls every `WORKER_POLL_MS` (2 s idle, 25 ms while busy); on Vercel, the daily `GET /api/cron/jobs` endpoint (authenticated with `Authorization: Bearer <CRON_SECRET>` using constant-time comparison; denied when `CRON_SECRET` is unset) enqueues `prune-post-views` and drains pending/retryable jobs in batches.
 
 Claiming is a single atomic statement:
 
@@ -178,17 +174,17 @@ All notification sources share `createNotification`, which skips self-notificati
 | Follow | `FOLLOW` | `follow:<followerId>:<targetId>` |
 | New story fan-out | `NEW_POST` | `new_post:<postId>:<followerId>` |
 
-The delivery guarantee is at-least-once processing with effectively-once effects. The integration suite exercises replay of a completed job, unpublish-before-processing, unknown job kinds, backoff eligibility, and retry exhaustion.
+The delivery guarantee is at-least-once processing with effectively-once effects. The integration suite exercises inline publish fan-out, replay of a completed job, unpublish/queued-announcement no-op behavior, unknown job kinds, backoff eligibility, retry exhaustion, and the protected cron endpoint.
 
 ## Uploads
 
 - `POST /api/v1/uploads/image` requires auth, is rate limited, and accepts `multipart/form-data` with a `file` field. `multer` parses the field into memory with a 2 MB `fileSize` limit; exceeding it returns `413 FILE_TOO_LARGE`.
 - The handler rejects non-multipart requests, missing/empty files, and files over 2 MB. It ignores the client's filename and `Content-Type`, inspecting magic bytes instead: PNG (`89 50 4E 47 0D 0A 1A 0A`), JPEG (`FF D8 FF`), GIF (`GIF87a`/`GIF89a`), WebP (`RIFF….WEBP`). Anything else — including SVG or HTML disguised as PNG — is `422 UNSUPPORTED_IMAGE`.
-- Accepted files are written under a random UUID name with an extension derived from the detected type, into `UPLOAD_DIR`. The response contains an absolute URL built from `PUBLIC_API_URL`, the stored filename, detected content type, and byte size.
-- `GET /uploads/:filename` validates the filename against `^[0-9a-f-]{36}\.(png|jpg|webp|gif)$` before touching disk (no traversal), serves the bytes with the detected MIME type, `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, and `Cross-Origin-Resource-Policy: cross-origin` so images can be embedded from a CDN or separate web origin.
+- Accepted files are stored in the **`Upload` table** (`filename` unique UUID + detected extension, `contentType`, `size`, `data bytea`). Postgres storage works on serverless/ephemeral filesystems such as Vercel and across multiple replicas with no shared volume. The response contains an absolute URL built from `PUBLIC_API_URL`, the stored filename, detected content type, and byte size.
+- `GET /uploads/:filename` validates the filename against `^[0-9a-f-]{36}\.(png|jpg|webp|gif)$` before querying the database (no path traversal is possible), serves the bytes with the detected MIME type, `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`, and `Cross-Origin-Resource-Policy: cross-origin` so images can be embedded from a CDN or separate web origin.
 - Cover images and avatars are stored as validated URLs on `Post`/`User`; the shared Zod schema only accepts `http(s)` URLs or empty string.
 
-In Docker, `UPLOAD_DIR=/data/uploads` lives on the `uploads_data` volume. See [ADR 0005](./adr/0005-validated-image-uploads.md) for the path to object storage.
+See [ADR 0005](./adr/0005-validated-image-uploads.md) for storage trade-offs and the path to object storage.
 
 ## Discovery surfaces
 
@@ -214,24 +210,25 @@ In Docker, `UPLOAD_DIR=/data/uploads` lives on the `uploads_data` volume. See [A
 - **Security settings** (`SecuritySettings.tsx`): change-password form with client-side validation mirroring the shared schema; active session list with parsed device labels (`describeUserAgent`), current-session badge, revoke button per session, and "sign out everywhere else".
 - **WritePage**: Markdown editor with live preview. Existing stories autosave 1.8 s after the last edit via `PUT /posts/:slug`, serialized so a manual Save awaits any in-flight autosave before writing (no out-of-order overwrite), with an error state and "Autosave paused" indicator. New stories are backed up to `localStorage` (`inkwell:draft:new`) every 700 ms and offer Restore/Discard on return. Cover uploads use the same validated upload endpoint as the API.
 - **Accessibility & resilience**: skip link to `#main-content`, semantic landmarks, focus rings, keyboard-operable dialogs, `aria-live` status messages, and an `ErrorBoundary` with reload/recovery actions.
-- **Build & tests**: Vite 7 with Tailwind CSS v4 and self-hosted variable fonts (Inter, Newsreader, JetBrains Mono via Fontsource). Vitest + Testing Library + jsdom cover logic and components (54 tests).
+- **Build & tests**: Vite 7 with Tailwind CSS v4 and self-hosted variable fonts (Inter, Newsreader, JetBrains Mono via Fontsource). Vitest + Testing Library + jsdom cover logic, API response parsing, and components (59 tests).
 
 ## Configuration & environments
 
-`loadConfig` fails fast on unsafe configuration: short `JWT_SECRET` (and no fallback in production), `SameSite=None` without `Secure`, bcrypt cost below 12 in production, invalid URLs, and out-of-range ports/intervals.
+`loadConfig` fails fast on unsafe configuration: short `JWT_SECRET` (and no fallback in production), `SameSite=None` without `Secure`, bcrypt cost below 12 in production, invalid URLs, out-of-range ports/intervals, and a configured `CRON_SECRET` shorter than 16 characters.
 
 - **Local**: `backend/.env` points at a dev database; Vite proxies `/api` and `/uploads` so cookies are same-origin.
-- **Tests**: `backend/.env.test` supplies `TEST_DATABASE_URL` (separate schema or branch) and a test `JWT_SECRET`; `testConfig` lowers bcrypt rounds to 4, disables rate limits, and redirects uploads to a temp directory.
+- **Tests**: `backend/.env.test` supplies `TEST_DATABASE_URL` (separate schema or branch) and a test `JWT_SECRET`; `testConfig` lowers bcrypt rounds to 4, disables rate limits, sets a fixture `CRON_SECRET`, and truncates `Upload` with the other application tables between tests.
+- **Vercel**: root `vercel.json` + `api/index.js`; environment variables are imported from `.env.vercel` (see `.env.vercel.example`): pooled `DATABASE_URL`, `JWT_SECRET`, `CRON_SECRET`, same-origin `CORS_ORIGIN`/`APP_URL`/`PUBLIC_API_URL`, `COOKIE_SECURE=true`, `COOKIE_SAMESITE=Lax`, and `VITE_API_URL` empty/unset so the SPA calls `/api/v1` on the same origin.
 - **Docker Compose**: production mode inside containers, Postgres 16 with healthchecks, API running migrations on boot, worker sharing the same image, nginx serving the SPA and proxying `/api`, `/uploads`, and feeds. The compose defaults are for local evaluation; real deployments must set `JWT_SECRET`, `APP_URL`, `PUBLIC_API_URL`, `CORS_ORIGIN`, and typically `COOKIE_SECURE=true` + `COOKIE_SAMESITE=None` when web and API are on different sites.
-- **CI**: GitHub Actions runs Postgres 16 as a service, applies migrations to `public` and `inkwell_test`, then typechecks, lints, runs unit + integration tests, builds production bundles, and builds both Docker images.
+- **CI**: GitHub Actions runs Postgres 16 as a service, applies migrations to `public` and `inkwell_test`, then typechecks, lints, runs unit + integration tests, builds production bundles (including the Vercel CJS bundle), and builds both Docker images.
 
 ## Testing strategy
 
 | Layer | Location | What it proves |
 | --- | --- | --- |
 | Unit (72) | `backend/tests/unit/` | Pure logic: tsquery building, upload sniffing/validation, config guards, rate limiter, auth token helpers, metrics rendering, job backoff, text utilities (slugs, excerpts, reading time) |
-| Integration (49) | `backend/tests/integration/` | Real Express app over HTTP (ephemeral local port) + real Postgres through Prisma: `api.test.ts` (core product flows) and `flagship.test.ts` (sessions, password rotation, notifications, search, view dedupe, job queue, bookmarks pagination, uploads, feeds, ops/docs/cache policy) |
-| Component/unit (54) | `frontend/src/**/*.test.ts(x)` | Pure helpers and interactive components with mocked `api`, jsdom, and Testing Library |
+| Integration (50) | `backend/tests/integration/` | Real Express app over HTTP (ephemeral local port) + real Postgres through Prisma: `api.test.ts` (core product flows) and `flagship.test.ts` (sessions, password rotation, notifications, search, view dedupe, job queue/cron, bookmarks pagination, uploads, feeds, ops/docs/cache policy) |
+| Component/unit (59) | `frontend/src/**/*.test.ts(x)` | Pure helpers, API response parsing, and interactive components with mocked `api`, jsdom, and Testing Library |
 | Contract (5) | `common/src/index.test.ts` | Shared Zod schema edge cases |
 
 Integration tests trade speed for fidelity: they boot the Express app on an ephemeral `127.0.0.1` port, send real HTTP requests with `fetch`, hit a real Postgres (Neon in development, ~250 ms/query, hence 120 s test timeouts), truncate application tables between tests, and run sequentially (`--no-file-parallelism`) because all test files share one schema. In CI the database is a local service container, so the same suite runs in seconds.
@@ -241,7 +238,8 @@ Integration tests trade speed for fidelity: they boot the Express app on an ephe
 - **Job enqueue is not transactional with the write it follows.** `notify-followers` is enqueued immediately after the post transaction commits. If the process crashes in that window, the fan-out is skipped (the story itself is still published). Tightening this to a true transactional outbox means inserting the job inside the same transaction as the post write; the handler is already idempotent and would need no changes.
 - **Polling worker**: idle latency is bounded by `WORKER_POLL_MS`. For near-real-time jobs, add `LISTEN/NOTIFY` to wake the worker on enqueue.
 - **Single-instance rate limiter**: counters live in process memory; move to Redis when running multiple API replicas.
-- **Local uploads**: disk storage ties uploads to one instance; S3/R2 with presigned uploads is the natural next step.
+- **Postgres upload storage**: blobs in `Upload` work everywhere Postgres is reachable (including serverless Vercel) but grow database size/backups and stream through the function without a CDN; S3/R2 with presigned uploads is the natural next step for large media volumes.
+- **Serverless job scheduling**: publish notifications run inline and cron provides daily retries/housekeeping; there is no sub-minute background processing on Vercel without a resident worker or external scheduler.
 - **Search is lexical**: no typo tolerance or synonyms yet; `pg_trgm` or a dedicated engine handles that when needed.
 - **OpenAPI is hand-maintained**: it can drift from Zod schemas; generating it from the shared schemas would remove that risk.
 - **Sessions are checked in the database on every authenticated request**: fast locally, but a short-TTL cache (or per-request batching) would reduce database round-trips at scale.

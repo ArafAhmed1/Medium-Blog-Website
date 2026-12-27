@@ -1,6 +1,6 @@
-# ADR 0005 — Validated image uploads with magic-byte sniffing and local disk storage
+# ADR 0005 — Validated image uploads with magic-byte sniffing and Postgres storage
 
-- **Status:** Accepted
+- **Status:** Accepted (updated 2026-12-26: blobs moved from local disk to Postgres for the single-project Vercel deployment)
 - **Date:** 2026-12-25
 - **Deciders:** Inkwell maintainers
 - **Related:** [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md#uploads), `backend/src/lib/uploads.ts`, `backend/src/routes/uploads.ts`, `backend/src/app.ts`, `frontend/src/lib/uploads.ts`
@@ -17,7 +17,7 @@ Writers upload cover images for stories and avatars for their profiles. The proj
 
 ## Decision
 
-Implement a **small, hardened upload pipeline** that writes validated raster images to a local directory, serves them with immutable caching, and records only their URLs on `Post.coverImage` and `User.avatarUrl`.
+Implement a **small, hardened upload pipeline** that stores validated raster images in Postgres (the `Upload` table), serves them with immutable caching, and records only their URLs on `Post.coverImage` and `User.avatarUrl`. Postgres storage is required so the whole app can run on Vercel's ephemeral serverless filesystem with no separate backend host or object-storage credentials.
 
 ### Upload endpoint — `POST /api/v1/uploads/image`
 
@@ -33,15 +33,15 @@ Implement a **small, hardened upload pipeline** that writes validated raster ima
    | WebP | `RIFF….WEBP` |
 
    Anything else — including SVG, HTML, PDF, or a script renamed `.png` — is rejected with `422 UNSUPPORTED_IMAGE`. SVG is deliberately unsupported because it can carry script and is unsafe to serve inline from the API origin.
-4. **Storage.** Files are written to `UPLOAD_DIR` under a random UUID filename with an extension derived from the detected type (`newUploadFilename`). The response is `201 { upload: { url, filename, contentType, size } }`, where `url` is absolute (`PUBLIC_API_URL/uploads/<filename>`) so the client can store it directly.
+4. **Storage.** Validated bytes are inserted into the `Upload` table (`filename` unique random UUID + extension derived from the detected type via `newUploadFilename`, `contentType`, `size`, `data bytea`, `createdAt`). The response is `201 { upload: { url, filename, contentType, size } }`, where `url` is absolute (`PUBLIC_API_URL/uploads/<filename>`) so the client can store it directly.
 5. **Referencing.** `Post.coverImage` and `User.avatarUrl` store the URL string; the shared Zod schemas accept only `http(s)` URLs or the empty string, so a profile cannot point at a `javascript:` or `data:` URL.
 
 ### Serving — `GET /uploads/:filename`
 
-- The filename must match `^[0-9a-f-]{36}\.(png|jpg|webp|gif)$` **before** any disk access; anything else is a `404`. No user-controlled path segment ever reaches `readFile` unvalidated.
+- The filename must match `^[0-9a-f-]{36}\.(png|jpg|webp|gif)$` **before** any database lookup; anything else is a `404`. There is no filesystem path involved at all.
 - `Content-Type` is derived from the validated extension via a fixed map (`IMAGE_CONTENT_TYPES`).
 - Headers: `Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff` (from global `helmet()` headers), and `Cross-Origin-Resource-Policy: cross-origin` so images can be embedded by the SPA on another origin or fronted by a CDN. The global `helmet()` call disables its default CORP (`crossOriginResourcePolicy: false`) so it does not overwrite the route's explicit `cross-origin` value.
-- Uploaded files are immutable (UUID names are never rewritten), which makes the year-long immutable cache safe. A missing file is a `404` through the standard error envelope.
+- Uploaded blobs are immutable (UUID names are never rewritten), which makes the year-long immutable cache safe. A missing row is a `404` through the standard error envelope.
 
 ### Client
 
@@ -49,16 +49,18 @@ Implement a **small, hardened upload pipeline** that writes validated raster ima
 
 ### Deployment
 
-- Local dev: `UPLOAD_DIR` defaults to `uploads/` inside `backend`.
-- Docker Compose: `UPLOAD_DIR=/data/uploads`, backed by the named volume `uploads_data`; nginx proxies `/uploads` to the API.
-- Tests: `testConfig.uploadDir` points at a throwaway directory and the suite removes its files.
+- Vercel: uploads and the API share the single project/function; Neon Postgres stores the blobs, so no filesystem or second backend host is needed.
+- Docker Compose: API and worker share the Postgres database; no uploads volume is mounted.
+- Local dev: same `Upload` table in the development database; Vite proxies `/uploads` to the API.
+- Tests: integration tests assert the `Upload` row contains the exact bytes, and `resetDatabase` truncates `Upload` between tests.
 
 ## Alternatives considered
 
 | Option | Why not (yet) |
 | --- | --- |
-| S3 / R2 with presigned uploads + CDN | The right end state, but requires cloud accounts, credentials, bucket policy, and an emulator or mocks for tests. Kept as the explicit evolution path; the URL-on-model design makes the swap non-breaking. |
-| Store image bytes in PostgreSQL (`bytea`) | Bloats the database, backups, and replication stream; no CDN story. |
+| S3 / R2 with presigned uploads + CDN | The right end state for large media volumes, but requires cloud accounts, credentials, bucket policy, and an emulator or mocks for tests. Kept as the explicit evolution path; the URL-on-model design makes the swap non-breaking. |
+| Local disk (`UPLOAD_DIR`) | Simplest locally, but lost on every Vercel/serverless invocation and not shared across replicas; cannot deliver the all-on-Vercel requirement. |
+| Store image bytes in PostgreSQL (`bytea`) | **Chosen for now.** Bloats the database, backups, and replication stream and has no CDN, but is safe, transactional, works on Vercel out of the box, and needs no extra service. The 2 MB cap bounds per-object cost. |
 | Rely on client `Content-Type` / extension checks | Trivially bypassed with `curl`; stored XSS or arbitrary file hosting. |
 | Accept SVG | Active content, script-capable; not worth the sanitisation burden for cover images. |
 | Re-encode every image with `sharp` | Strongest defence (strips EXIF, destructively neutralises polyglots, produces thumbnails), but adds a native dependency and image-processing CPU to the API. Recommended next hardening step. |
@@ -75,15 +77,15 @@ Implement a **small, hardened upload pipeline** that writes validated raster ima
 
 **Negative / trade-offs**
 
-- **Instance-local storage.** Multiple API replicas need a shared volume or, better, object storage. The Docker volume covers single-host deployments only.
+- **Database bloat.** `Upload.data` increases Postgres storage, backup size, and replication/egress; there is no CDN offload. Database backups now include user media and must be protected accordingly.
 - **No image processing.** Files are stored byte-for-byte: no resizing, thumbnails, EXIF stripping, or decompression-bomb protection beyond the 2 MB cap. Magic-byte checks confirm the container signature, not that the entire file is a well-formed image.
 - No quota per user beyond the rate limit, and no orphan cleanup when a story or avatar reference is replaced or a post is deleted.
 - Files are served from the API origin; if `PUBLIC_API_URL` shares a site with cookies, `Content-Disposition`/CSP should be reviewed for stricter isolation (currently images render inline).
-- `PUBLIC_API_URL` must be configured correctly behind a proxy, otherwise stored URLs point at the wrong host.
+- `PUBLIC_API_URL` must be configured correctly (on Vercel, the same `https://<project>.vercel.app` origin), otherwise stored URLs point at the wrong host.
 
 ## Follow-ups
 
 - Add an image-processing pass (`sharp`): decode, auto-rotate, strip metadata, reject invalid full decodes, emit a bounded thumbnail; then optionally raise the size cap.
 - Move to S3/R2 presigned uploads with CDN delivery and keep the same stored URL contract.
-- Add a `prune-uploads` job that deletes files unreferenced by any `Post.coverImage` or `User.avatarUrl` after a grace period.
+- Add a `prune-uploads` job that deletes `Upload` rows unreferenced by any `Post.coverImage` or `User.avatarUrl` after a grace period, and enforce per-user storage quotas.
 - Per-user storage quotas and explicit `Content-Security-Policy` on `/uploads/*`.

@@ -51,11 +51,13 @@ Demo accounts after `npm run db:seed`: `maya@inkwell.dev` / `password123` (and `
 | `backend/src/jobs/` | Durable job queue: enqueue, claim, processor, handlers, worker loop |
 | `backend/src/lib/` | Prisma + schema-safe `tableRef`, search helpers, uploads, metrics, logger, serializers, text utilities |
 | `backend/src/app.ts` | App factory: middleware stack, ops endpoints, router mounting, error handler |
-| `backend/src/index.ts` / `worker.ts` | API server and worker entry points |
+| `backend/src/index.ts` / `worker.ts` | Standalone API server and worker entry points (Docker/self-host) |
+| `backend/src/vercel.ts` | Lazy serverless handler entry point bundled for Vercel |
 | `backend/prisma/` | `schema.prisma`, hand-reviewed SQL migrations, demo seed |
 | `backend/tests/unit/` | Fast, database-free unit tests |
 | `backend/tests/integration/` | Full-app tests against real PostgreSQL |
 | `frontend/src/` | React 19 SPA: pages, components, lib (API client, queries, drafts, snippets, uploads), tests |
+| `api/index.js`, `vercel.json` | Single-project Vercel function entrypoint and build/rewrite/cron configuration |
 | `docs/` | Architecture document, ADRs, screenshots |
 | `.github/workflows/ci.yml` | CI pipeline |
 
@@ -69,7 +71,8 @@ Run from the repository root unless noted.
 | --- | --- |
 | `npm run dev` | API + worker + Vite dev server concurrently |
 | `npm run worker -w backend` | Worker only |
-| `npm run build` | Build `common`, bundle backend (`tsup`), build frontend (`tsc -b && vite build`) |
+| `npm run build` | Build `common`, bundle backend (`tsup`, including the Vercel CJS bundle), build frontend (`tsc -b && vite build`) |
+| `npm run build:vercel` | Production Vercel build: common, Prisma generate, backend Vercel bundle, frontend build |
 | `npm run typecheck` | Strict `tsc --noEmit` across all three workspaces |
 | `npm run lint` | ESLint for the frontend workspace |
 | `npm test` | Unit + component tests (common, backend, frontend) |
@@ -103,7 +106,7 @@ Anything that crosses the API boundary belongs in `common/src/index.ts`:
 ### Database changes & migrations
 
 - Edit `backend/prisma/schema.prisma`, then create a migration. Because development runs on a hosted database, `prisma migrate dev` is not always usable directly; `npx prisma migrate dev --name <name> --create-only` (or a hand-written timestamped folder under `backend/prisma/migrations/`) is fine. **Review the generated SQL before applying it**, and never edit a migration that has already been applied to a shared database — add a new one instead.
-- Hand-written SQL is expected for what Prisma Migrate cannot express: GIN indexes, triggers, functions, `CHECK` constraints, partial indexes. Keep it idempotent-friendly and formatted like the existing migrations (`20261226000000_flagship_platform`, `20261226000001_schema_safe_fts`).
+- Hand-written SQL is expected for what Prisma Migrate cannot express: GIN indexes, triggers, functions, `CHECK` constraints, partial indexes. Keep it idempotent-friendly and formatted like the existing migrations (`20261226000000_flagship_platform`, `20261226000001_schema_safe_fts`, `20261226000002_upload_blobs`).
 - **Schema-safe SQL is mandatory.** Prisma's `?schema=` only qualifies ORM queries; it does not change the connection `search_path`. Therefore:
   - In application raw SQL (`Prisma.sql`), reference tables only through `tableRef(prisma, "ModelName")` from `backend/src/lib/prisma.ts`.
   - Inside PL/pgSQL trigger functions, build dynamic SQL with `TG_TABLE_SCHEMA` and `format('%I.%I', …)` so the same migration works in `public` and `inkwell_test`.
@@ -173,11 +176,11 @@ Write an ADR in `docs/adr/` using the existing format (Status, Date, Context, De
   npm run lint
   npm test
   npm run test:e2e      # needs backend/.env.test and a migrated inkwell_test schema
-  npm run build -w backend && npm run build -w frontend
+  npm run build
   ```
 
 - PR description: what changed and why, how it was verified, screenshots/GIFs for UI changes, and any follow-ups or known trade-offs.
-- Never commit `.env` files, real credentials, or uploaded media (`uploads/` is git-ignored). CI-only secrets live in the workflow file and are clearly marked as fixtures.
+- Never commit `.env` files, real credentials, or uploaded media. Local environment files (including `.env.vercel`) are git-ignored; commit only the example templates. Uploaded images are stored in Postgres (`Upload`). CI-only secrets live in the workflow file and are clearly marked as fixtures.
 - CI (`.github/workflows/ci.yml`) runs against a Postgres 16 service container: migrations on `public` and `inkwell_test`, typecheck, lint, unit tests, integration tests, production builds, and Docker image builds (Docker job runs after quality passes).
 
 ## Questions or ideas

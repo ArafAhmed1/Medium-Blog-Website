@@ -70,8 +70,13 @@ Please give the maintainers a reasonable window to investigate and release a fix
 
 - Uploads require authentication, are rate limited (20/min/IP), accept only `multipart/form-data` with a `file` field, and cap size at 2 MB (`413 FILE_TOO_LARGE`).
 - Client filename and MIME type are ignored. The content must match a magic-byte signature for PNG, JPEG, GIF, or WebP; everything else — including SVG and HTML masquerading as an image — is rejected with `422 UNSUPPORTED_IMAGE`.
-- Files are stored under random UUID names with an extension derived from the detected type. Only validated raster signatures are served back, with a fixed `Content-Type` map, `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=31536000, immutable`, and `Cross-Origin-Resource-Policy: cross-origin`.
-- Serving validates the filename against `^[0-9a-f-]{36}\.(png|jpg|webp|gif)$` before touching disk, so path traversal is not possible; unknown files are `404`.
+- Files are stored in the Postgres `Upload` table under random UUID names with an extension derived from the detected type. Only validated raster signatures are served back, with a fixed `Content-Type` map, `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=31536000, immutable`, and `Cross-Origin-Resource-Policy: cross-origin`.
+- Serving validates the filename against `^[0-9a-f-]{36}\.(png|jpg|webp|gif)$` before querying the database, so path traversal is not possible; unknown files are `404`.
+
+### Scheduled jobs and cron
+
+- Publishing a story runs follower notification fan-out inline; failures leave the durable job row pending for retry.
+- `GET /api/cron/jobs` requires `Authorization: Bearer <CRON_SECRET>` compared in constant time (`timingSafeEqual`), and denies all requests when `CRON_SECRET` is unset. `CRON_SECRET` must be at least 16 characters when configured. Vercel Cron sends the header automatically from the project environment.
 
 ### Abuse resistance
 
@@ -84,7 +89,7 @@ Please give the maintainers a reasonable window to investigate and release a fix
 - `helmet()` sets `X-Content-Type-Options: nosniff`, frame denial (`X-Frame-Options`), `Referrer-Policy`, and related headers. `Cross-Origin-Resource-Policy` is left to the uploads route (see above), and helmet's default CSP is disabled so the Scalar docs page can load its pinned CDN script.
 - Every response carries `X-Request-Id` (caller-supplied ids are echoed for tracing).
 - Cache policy defaults credentialed and user-specific responses to `private, no-store`; only anonymous public GETs (posts, search, tags, public profiles) receive a short shared-cache window with `Vary: Origin, Cookie, Authorization`.
-- `loadConfig` validates configuration and fails fast on unsafe combinations (short/missing `JWT_SECRET` in production, `SameSite=None` without `Secure`, weak production bcrypt cost, invalid URLs/ports).
+- `loadConfig` validates configuration and fails fast on unsafe combinations (short/missing `JWT_SECRET` in production, `SameSite=None` without `Secure`, weak production bcrypt cost, invalid URLs/ports, configured `CRON_SECRET` shorter than 16 characters).
 - Structured JSON logs include method, path, status, duration, and request id; they do not log bodies, cookies, tokens, or passwords.
 - Dependencies are locked with `package-lock.json`; CI builds from `npm ci` and a clean Postgres container.
 
@@ -93,7 +98,8 @@ Please give the maintainers a reasonable window to investigate and release a fix
 These are conscious trade-offs for a single-instance reference deployment (see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and the ADRs). If you deploy Inkwell publicly, account for them:
 
 - **In-memory rate limiter.** Buckets are per process; multiple API replicas do not share counters. Put a shared limiter (Redis token bucket) or an edge/WAF rate limit in front for production.
-- **Local-disk uploads.** `UPLOAD_DIR` is instance-local. Multi-replica deployments need shared storage or S3/R2. Uploaded images are not re-encoded: magic-byte validation verifies the container signature, not full image well-formedness, and metadata is preserved. Add an image-processing pass (`sharp`) and object storage for higher-assurance deployments.
+- **Postgres-stored uploads.** Image bytes live in the `Upload` table (`bytea`) so uploads work on Vercel's ephemeral serverless filesystem with no extra storage service, but this grows database size/backups/egress and has no CDN. Uploaded images are not re-encoded: magic-byte validation verifies the container signature, not full image well-formedness, and metadata is preserved. Add an image-processing pass (`sharp`) and object storage for higher-assurance or high-volume deployments.
+- **Serverless job scheduling.** Publish notifications run inline and Vercel Cron drains retries/housekeeping once daily; there is no sub-minute background processing without a resident worker or external scheduler.
 - **No email verification or self-service password reset.** Accounts have no verified email flow; contact and recovery flows are roadmap items. Do not treat sign-up emails as verified identities.
 - **No MFA or step-up authentication.** A stolen session token is valid until expiry or revocation; users can revoke sessions from Settings → Security.
 - **No Content-Security-Policy yet.** Helmet's CSP is disabled because the Scalar reference page at `/api/docs` loads a pinned CDN script and an inline bootstrap; add a tailored CSP (or self-host Scalar) before high-profile deployments.
@@ -110,14 +116,15 @@ These are conscious trade-offs for a single-instance reference deployment (see [
 - [ ] Set `COOKIE_SECURE=true`; for cross-site web/API origins use `COOKIE_SAMESITE=None` with HTTPS and a strict `CORS_ORIGIN` allow-list. Prefer same-origin reverse proxying.
 - [ ] Set `NODE_ENV=production`, `BCRYPT_ROUNDS=12` (or higher), and `RATE_LIMIT_ENABLED=true`.
 - [ ] Put an edge rate limit / WAF in front of `/api/v1/auth/*`, `/api/v1/uploads/*`, and search.
-- [ ] Back up the database; store `UPLOAD_DIR` on a persistent volume with backups.
+- [ ] Set a high-entropy `CRON_SECRET` (≥ 16 characters) so Vercel Cron can call `/api/cron/jobs`; leave it unset to disable the endpoint.
+- [ ] Back up the database (now including uploaded media in `Upload.data`) with encryption and access controls.
 - [ ] Restrict `/metrics` and `/api/docs` at the proxy if they should not be public.
-- [ ] If multi-instance, move uploads to object storage and rate limits/session cache to Redis.
+- [ ] For high media volume or multi-instance deployments, move uploads to object storage and rate limits/session cache to Redis.
 
 ## Dependency and secret hygiene
 
 - Keep dependencies current (`npm audit`, Dependabot/Renovate) and review lockfile changes in PRs.
 - The only open `npm audit` findings (as of the last dependency refresh) are four `high` advisories in the Prisma 6 CLI toolchain: `prisma` → `@prisma/config` → `deepmerge-ts` and `effect`. They are reachable only when loading Prisma CLI configuration, not from `@prisma/client` in the running API or worker, and the fix is a coordinated major upgrade to Prisma 8. Until then, treat `prisma` CLI execution as a maintainer-only, trusted-input task.
-- Do not commit real `.env` files, database URLs, or tokens. Uploaded media and local environment files are git-ignored by default.
+- Do not commit real `.env` files, database URLs, or tokens. Local environment files (including `.env.vercel`) are git-ignored by default; `.env.vercel.example` documents the required keys without values.
 
 Thank you for helping keep Inkwell and its users safe.

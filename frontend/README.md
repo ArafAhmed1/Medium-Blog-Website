@@ -17,7 +17,7 @@ React single-page application for [Inkwell](../README.md): editorial feeds, the 
 
 ## Getting started
 
-The SPA expects the API on the same origin (`/api/v1` by default). In development Vite proxies `/api` and `/uploads` to `http://localhost:8787`, so cookies stay first-party.
+The SPA expects the API on the same origin (`/api/v1` by default). In production on Vercel the root project serves `frontend/dist` and rewrites `/api/*`, `/uploads/*`, and feeds to the Express serverless function on the same origin. In development Vite proxies `/api` and `/uploads` to `http://localhost:8787`, so cookies stay first-party.
 
 ```bash
 # from the repository root
@@ -39,7 +39,7 @@ Open <http://localhost:5173>. With seeded data, sign in as `maya@inkwell.dev` / 
 | `VITE_API_URL` | empty | Base URL for the API **including** `/api/v1` when the API is on a different origin (e.g. `https://api.example.com/api/v1`). Empty means same-origin `/api/v1`. Copy `frontend/.env.example` → `frontend/.env` to override. |
 | `VITE_DEV_PROXY_TARGET` | `http://localhost:8787` | Where the Vite dev server proxies `/api` and `/uploads` |
 
-When `VITE_API_URL` points at another origin the API must list the web origin in `CORS_ORIGIN`, and the session cookie needs `COOKIE_SAMESITE=None` + `COOKIE_SECURE=true` over HTTPS. Same-origin deployment (Vite proxy locally, nginx in Docker) avoids that configuration entirely.
+When `VITE_API_URL` points at another origin the API must list the web origin in `CORS_ORIGIN`, and the session cookie needs `COOKIE_SAMESITE=None` + `COOKIE_SECURE=true` over HTTPS. Same-origin deployment (Vite proxy locally, nginx in Docker, the single Vercel project) avoids that configuration entirely; leave `VITE_API_URL` empty or unset on Vercel.
 
 ## Scripts
 
@@ -50,7 +50,7 @@ When `VITE_API_URL` points at another origin the API must list the web origin in
 | `npm run preview` | Serve the production build on port 4173 |
 | `npm run typecheck` | `tsc -b --noEmit` |
 | `npm run lint` | ESLint 9 (flat config) |
-| `npm test` | Vitest run (54 tests across 11 files) |
+| `npm test` | Vitest run (59 tests across 12 files) |
 | `npm run test:watch` | Vitest in watch mode |
 
 ## Source layout
@@ -148,9 +148,9 @@ vi.mock("../lib/api", async (importOriginal) => ({
 // then use apiMock / resetApiMock from src/test/apiMock.ts
 ```
 
-Coverage (11 files, 54 tests):
+Coverage (12 files, 59 tests):
 
-- `lib/` — `snippet.test.ts`, `drafts.test.ts`, `uploads.test.ts`, `sessions.test.ts`, `notifications.test.ts`
+- `lib/` — `api.test.ts` (including non-JSON 2xx handling), `snippet.test.ts`, `drafts.test.ts`, `uploads.test.ts`, `sessions.test.ts`, `notifications.test.ts`
 - `components/` — `CommandPalette.test.tsx`, `NotificationBell.test.tsx`, `SecuritySettings.test.tsx`, `SnippetText.test.tsx`, `ErrorBoundary.test.tsx`
 - `pages/` — `WritePage.test.tsx` (existing-story autosave, manual save serialization, new-story local backup + restore/discard)
 
@@ -160,12 +160,14 @@ Coverage (11 files, 54 tests):
 - `npm run build` runs `tsc -b` first, then `vite build` to `dist/`. The bundle is split into long-lived chunks via `build.rollupOptions.output.manualChunks` (`react`, `markdown` for react-markdown/remark/rehype/highlight.js, `query`, `ui`, `vendor`), keeping every chunk under Vite's 500 kB advisory, so app deploys don't invalidate cached vendor code.
 - `npm run preview` serves the production build on port 4173 with the same `/api` and `/uploads` proxy as the dev server (override the target with `VITE_DEV_PROXY_TARGET`).
 
-## Docker & nginx
+## Deployment (Vercel or Docker)
 
-`Dockerfile` builds the SPA in a Node 22 stage and serves it from `nginx:1.27-alpine`. [`nginx.conf`](nginx.conf):
+On Vercel the **repository root** is the project (not `frontend/`): root `vercel.json` runs `npm run build:vercel`, publishes `frontend/dist`, rewrites API/uploads/feed paths to `api/index.js`, and falls back to `/index.html` for SPA routes. Import the production environment from root `.env.vercel` (see [`.env.vercel.example`](../.env.vercel.example)) with `VITE_API_URL` empty/unset so the build uses same-origin `/api/v1`.
+
+For self-hosting, `Dockerfile` builds the SPA in a Node 22 stage and serves it from `nginx:1.27-alpine`. [`nginx.conf`](nginx.conf):
 
 - serves hashed assets from `/assets/` with `Cache-Control: public, max-age=31536000, immutable`, and `index.html` with `no-cache`;
-- proxies `/api/` (with `client_max_body_size 3m` for uploads), `/uploads/`, `/feed.xml`, `/sitemap.xml`, and `/robots.txt` to the `api` service on port 8787, so the browser talks to a single origin;
+- proxies `/api/` (with `client_max_body_size 3m` for uploads), `/uploads/`, `/feed.xml`, `/sitemap.xml`, and `/robots.txt` to the `api` service on port 8787, so the browser talks to a single origin (uploaded images themselves are stored in Postgres, not on disk);
 - falls back to `/index.html` for client-side routes, enables gzip, and hides server tokens.
 
 Build from the repository root: `docker build -f frontend/Dockerfile -t inkwell-web .` (or simply `docker compose up --build`).
