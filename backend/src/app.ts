@@ -454,6 +454,9 @@ export function createApp({ prisma, config, logger }: CreateAppOptions): Express
   const openApiCandidates = [
     // Vercel bundles the function from the repository root.
     join(process.cwd(), "backend", "openapi.yaml"),
+    // The Vercel function payload carries a copy next to its entrypoint.
+    join(process.cwd(), "api", "openapi.yaml"),
+    join(process.cwd(), "frontend", "api", "openapi.yaml"),
     // Running from backend/ (tsx, vitest) or a repository-root process.
     join(process.cwd(), "openapi.yaml"),
     join(process.cwd(), "..", "openapi.yaml"),

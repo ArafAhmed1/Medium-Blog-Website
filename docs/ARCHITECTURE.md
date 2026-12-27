@@ -22,7 +22,7 @@ flowchart LR
 
     subgraph Vercel["Single Vercel project"]
         EDGE["Static SPA + rewrites<br/>/api · /uploads · feeds"]
-        API["Express 5 serverless function<br/>api/index.js → backend/dist/vercel/vercel.cjs"]
+        API["Express 5 serverless function<br/>api/index.js → staged vercel.cjs"]
         CRON["Daily Vercel Cron<br/>/api/cron/jobs"]
     end
 
@@ -35,15 +35,15 @@ flowchart LR
     CRON -->|Bearer CRON_SECRET| API
 ```
 
-The production target is a **single Vercel project** rooted at the repository:
+The production target is a **single Vercel project** rooted at the repository (a project rooted at `frontend/` is also supported through `frontend/vercel.json`):
 
 | Piece | Entry point | Responsibility |
 | --- | --- | --- |
-| **Static SPA** | `frontend/dist` | Vite build served by Vercel; SPA fallback rewrite to `/index.html` |
-| **API function** | root `api/index.js` → `backend/dist/vercel/vercel.cjs` | Express 5 app wrapped as one Node serverless function (lazy config/Prisma init, reused across warm invocations) |
-| **Cron** | `vercel.json` → `GET /api/cron/jobs` | Daily housekeeping (`prune-post-views`) and retry drain, authenticated with `CRON_SECRET` |
+| **Static SPA** | `frontend/dist` (synced to root `dist` for root-directory layouts) | Vite build served by Vercel; SPA fallback rewrite to `/index.html` |
+| **API function** | `api/index.js` (or `frontend/api/index.js`) → staged `vercel.cjs` | Express 5 app wrapped as one Node serverless function (lazy config/Prisma init, reused across warm invocations) |
+| **Cron** | `vercel.json` / `frontend/vercel.json` → `GET /api/cron/jobs` | Daily housekeeping (`prune-post-views`) and retry drain, authenticated with `CRON_SECRET` |
 
-Root `vercel.json` maps `/api/*`, `/uploads/*`, `/feed.xml`, `/sitemap.xml`, `/robots.txt`, `/metrics`, and `/health/*` to the function and everything else to the SPA. The backend is prebundled to CommonJS with `tsup` (`backend/tsup.vercel.config.ts`) during `npm run build:vercel` so Vercel only traces a plain JS entrypoint; `includeFiles` ships `backend/openapi.yaml` and the generated Prisma engine.
+Root `vercel.json` maps `/api/*`, `/uploads/*`, `/feed.xml`, `/sitemap.xml`, `/robots.txt`, `/metrics`, and `/health/*` to the function and everything else to the SPA. The backend is prebundled to a self-contained CommonJS bundle with `tsup` (`backend/tsup.vercel.config.ts`) during `npm run build:vercel` so Vercel only traces plain JS; `scripts/prepare-vercel-functions.cjs` stages the bundle, generated Prisma schema/engine(s), and `openapi.yaml` next to both entrypoints, and `includeFiles: "api/**"` ships them with the function.
 
 The same codebase remains self-hostable with Docker Compose: `backend/src/index.ts` → `dist/index.js` is the standalone Express server, `backend/src/worker.ts` → `dist/worker.js` polls the `Job` table, and the `frontend` image serves the SPA behind nginx with `/api`, `/uploads`, and feeds proxied to the API. Publish fan-out runs inline in both topologies; the standalone worker is optional and handles retries plus housekeeping. Local development (`npm run dev`) runs API port 8787, worker, and Vite dev server 5173 (proxying `/api` and `/uploads`).
 
@@ -218,7 +218,7 @@ See [ADR 0005](./adr/0005-validated-image-uploads.md) for storage trade-offs and
 
 - **Local**: `backend/.env` points at a dev database; Vite proxies `/api` and `/uploads` so cookies are same-origin.
 - **Tests**: `backend/.env.test` supplies `TEST_DATABASE_URL` (separate schema or branch) and a test `JWT_SECRET`; `testConfig` lowers bcrypt rounds to 4, disables rate limits, sets a fixture `CRON_SECRET`, and truncates `Upload` with the other application tables between tests.
-- **Vercel**: root `vercel.json` + `api/index.js`; environment variables are imported from `.env.vercel` (see `.env.vercel.example`): pooled `DATABASE_URL`, `JWT_SECRET`, `CRON_SECRET`, same-origin `CORS_ORIGIN`/`APP_URL`/`PUBLIC_API_URL`, `COOKIE_SECURE=true`, `COOKIE_SAMESITE=Lax`, and `VITE_API_URL` empty/unset so the SPA calls `/api/v1` on the same origin.
+- **Vercel**: root `vercel.json` + `api/index.js` (or `frontend/vercel.json` + `frontend/api/index.js` when the project Root Directory is `frontend/`); environment variables are imported from `.env.vercel` (see `.env.vercel.example`): pooled `DATABASE_URL`, `JWT_SECRET`, `CRON_SECRET`, same-origin `CORS_ORIGIN`/`APP_URL`/`PUBLIC_API_URL`, `COOKIE_SECURE=true`, `COOKIE_SAMESITE=Lax`, and `VITE_API_URL` empty/unset so the SPA calls `/api/v1` on the same origin (the legacy `https://your-api-host.example.com/api/v1` placeholder is treated as unset at runtime).
 - **Docker Compose**: production mode inside containers, Postgres 16 with healthchecks, API running migrations on boot, worker sharing the same image, nginx serving the SPA and proxying `/api`, `/uploads`, and feeds. The compose defaults are for local evaluation; real deployments must set `JWT_SECRET`, `APP_URL`, `PUBLIC_API_URL`, `CORS_ORIGIN`, and typically `COOKIE_SECURE=true` + `COOKIE_SAMESITE=None` when web and API are on different sites.
 - **CI**: GitHub Actions runs Postgres 16 as a service, applies migrations to `public` and `inkwell_test`, then typechecks, lints, runs unit + integration tests, builds production bundles (including the Vercel CJS bundle), and builds both Docker images.
 

@@ -28,3 +28,15 @@ Thumbs.db
 # test output / playwright
 playwright-report/
 test-results/
+
+# generated Vercel function payloads (see scripts/prepare-vercel-functions.cjs)
+/api/vercel.cjs
+/api/vercel.cjs.map
+/api/*.node
+/api/schema.prisma
+/api/openapi.yaml
+/frontend/api/vercel.cjs
+/frontend/api/vercel.cjs.map
+/frontend/api/*.node
+/frontend/api/schema.prisma
+/frontend/api/openapi.yaml

@@ -142,9 +142,12 @@ Deeper dives live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and the deci
 │   │   ├── components/      # CommandPalette, NotificationBell, SecuritySettings, ErrorBoundary, etc.
 │   │   ├── lib/             # typed API client, TanStack Query hooks, drafts, snippets, uploads, sessions
 │   │   └── test/            # shared test setup, fixtures, API mock
+│   ├── api/index.js         # Vercel function entrypoint when Root Directory is frontend/
+│   ├── vercel.json          # Matching frontend-rooted Vercel config
 │   ├── nginx.conf           # SPA + reverse proxy for the Docker image
 │   └── Dockerfile
-├── api/index.js             # Vercel function entrypoint (requires the prebuilt backend bundle)
+├── api/index.js             # Vercel function entrypoint (requires the staged backend bundle)
+├── scripts/prepare-vercel-functions.cjs # Stages bundle + Prisma + OpenAPI for both entrypoints
 ├── vercel.json              # Root Vercel config: build, rewrites, function includes, cron
 ├── .env.vercel.example      # Vercel production environment template (copy to .env.vercel)
 ├── docs/                    # architecture, ADRs, screenshots
@@ -231,9 +234,9 @@ Copy `backend/.env.example` → `backend/.env`, `backend/.env.test.example` → 
 
 ### Deploying everything on Vercel (single project)
 
-The repository root is the Vercel project. Root [`vercel.json`](vercel.json) builds the shared package, Prisma client, backend bundles (including the CommonJS serverless bundle), and Vite SPA; serves `frontend/dist`; maps `/api/*`, `/uploads/*`, `/feed.xml`, `/sitemap.xml`, `/robots.txt`, `/metrics`, and `/health/*` to the single Express function [`api/index.js`](api/index.js); rewrites other routes to the SPA; and schedules a daily cron for `/api/cron/jobs`.
+The repository root is the Vercel project. Root [`vercel.json`](vercel.json) runs `npm run build:vercel`, which builds the shared package, Prisma client, backend bundles (including the self-contained CommonJS serverless bundle), and Vite SPA, then stages the function payloads and static output. It maps `/api/*`, `/uploads/*`, `/feed.xml`, `/sitemap.xml`, `/robots.txt`, `/metrics`, and `/health/*` to the single Express function [`api/index.js`](api/index.js); rewrites other routes to the SPA; and schedules a daily cron for `/api/cron/jobs`.
 
-1. **Vercel project settings** — set **Root Directory** to the repository root (not `frontend`). The framework preset is Vite; the root `vercel.json` supplies the install/build commands, output directory, rewrites, and function `includeFiles` (OpenAPI spec + Prisma's Linux engine).
+1. **Vercel project settings** — set **Root Directory** to the repository root (recommended). The framework preset is Vite; root `vercel.json` supplies the install/build commands, output directory, rewrites, and function `includeFiles` (`api/**`: self-contained Express bundle, OpenAPI spec, Prisma schema and Linux engine). A project still rooted at `frontend/` also works: [`frontend/vercel.json`](frontend/vercel.json) and the `build:vercel` script in `frontend/package.json` delegate to the repository root, and `npm run build:vercel` stages the same artifacts under `frontend/api/` + `frontend/dist/` as well as `api/` + `dist/`.
 2. **Database** — create a Neon/Postgres database and run migrations:
 
    ```bash

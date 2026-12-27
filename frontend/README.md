@@ -148,7 +148,7 @@ vi.mock("../lib/api", async (importOriginal) => ({
 // then use apiMock / resetApiMock from src/test/apiMock.ts
 ```
 
-Coverage (12 files, 59 tests):
+Coverage (12 files, 62 tests):
 
 - `lib/` — `api.test.ts` (including non-JSON 2xx handling), `snippet.test.ts`, `drafts.test.ts`, `uploads.test.ts`, `sessions.test.ts`, `notifications.test.ts`
 - `components/` — `CommandPalette.test.tsx`, `NotificationBell.test.tsx`, `SecuritySettings.test.tsx`, `SnippetText.test.tsx`, `ErrorBoundary.test.tsx`
@@ -162,7 +162,7 @@ Coverage (12 files, 59 tests):
 
 ## Deployment (Vercel or Docker)
 
-On Vercel the **repository root** is the project (not `frontend/`): root `vercel.json` runs `npm run build:vercel`, publishes `frontend/dist`, rewrites API/uploads/feed paths to `api/index.js`, and falls back to `/index.html` for SPA routes. Import the production environment from root `.env.vercel` (see [`.env.vercel.example`](../.env.vercel.example)) with `VITE_API_URL` empty/unset so the build uses same-origin `/api/v1`.
+On Vercel the **repository root** is the recommended project root: root `vercel.json` runs `npm run build:vercel`, publishes the Vite SPA, rewrites API/uploads/feed paths to the Express function, and falls back to `/index.html` for SPA routes. A Vercel project whose Root Directory is `frontend/` also works through `frontend/vercel.json` and the `build:vercel` script in `frontend/package.json`, which delegate to the repository root and stage the same function payload. Import the production environment from root `.env.vercel` (see [`.env.vercel.example`](../.env.vercel.example)) with `VITE_API_URL` empty/unset so the build uses same-origin `/api/v1`; the legacy `https://your-api-host.example.com/api/v1` placeholder is ignored at runtime even if it remains in the environment.
 
 For self-hosting, `Dockerfile` builds the SPA in a Node 22 stage and serves it from `nginx:1.27-alpine`. [`nginx.conf`](nginx.conf):
 

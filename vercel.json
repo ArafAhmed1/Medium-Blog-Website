@@ -1,13 +1,13 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
-  "installCommand": "npm ci --include=dev",
+  "installCommand": "if [ ! -f package-lock.json ] && [ -f ../package-lock.json ]; then cd ..; fi && npm ci --include=dev",
   "buildCommand": "npm run build:vercel",
-  "outputDirectory": "frontend/dist",
+  "outputDirectory": "dist",
   "functions": {
     "api/index.js": {
       "maxDuration": 30,
-      "includeFiles": "{backend/openapi.yaml,node_modules/.prisma/client/*}"
+      "includeFiles": "api/**"
     }
   },
   "crons": [

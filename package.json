@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "concurrently -n api,worker,web -c cyan,yellow,magenta \"npm run dev -w backend\" \"npm run worker -w backend\" \"npm run dev -w frontend\"",
     "build": "npm run build -w common && npm run build -w backend && npm run build -w frontend",
-    "build:vercel": "npm run build -w common && npm run db:generate -w backend && npm run build -w backend && npm run build -w frontend",
+    "build:vercel": "npm run build -w common && npm run db:generate -w backend && npm run build -w backend && npm run build -w frontend && node scripts/prepare-vercel-functions.cjs",
     "typecheck": "npm run typecheck -w common && npm run typecheck -w backend && npm run typecheck -w frontend",
     "test": "npm run test -w common && npm run test -w backend && npm run test -w frontend",
     "test:e2e": "npm run test:e2e -w backend",

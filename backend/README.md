@@ -89,7 +89,7 @@ Check it is alive:
 | `npm run db:seed` | `tsx prisma/seed.ts` |
 | `npm run db:studio` | Prisma Studio |
 
-The bundle keeps `openapi.yaml` external: `src/app.ts` resolves `backend/openapi.yaml` from the project root or `openapi.yaml` from the backend working directory, so the spec stays readable in Docker/Node and is included in the Vercel function via root `vercel.json` `functions["api/index.js"].includeFiles`.
+The bundle keeps `openapi.yaml` external: `src/app.ts` resolves it from `backend/openapi.yaml` (repository root), `api/openapi.yaml` or `frontend/api/openapi.yaml` (staged Vercel function payload), or `openapi.yaml` next to the working directory. During `npm run build:vercel`, `scripts/prepare-vercel-functions.cjs` stages the self-contained `vercel.cjs`, Prisma schema and query engine(s), and `openapi.yaml` next to both serverless entrypoints (`api/index.js` and `frontend/api/index.js`); each `vercel.json` uses `functions["api/index.js"].includeFiles: "api/**"` to ship those files with the function.
 
 ## Configuration
 
@@ -213,7 +213,7 @@ docker build -f backend/Dockerfile -t inkwell-api .
 
 The Dockerfile is a multi-stage `node:22-alpine` build: install workspaces with `npm ci`, build `common`, generate Prisma Client (including the Linux OpenSSL 3 engine), bundle with `tsup`, then copy the tree into a runtime image running as the non-root `node` user under `tini`. The same image runs the API (`node backend/dist/index.js`, the default CMD) and the worker (`node backend/dist/worker.js`). `docker-compose.yml` at the repository root wires the API with a pre-start `prisma migrate deploy`, a worker that waits for the API healthcheck, PostgreSQL 16, and nginx; uploads live in Postgres so there is no uploads volume.
 
-For Vercel, the root project serves `frontend/dist` statically and routes `/api/*`, `/uploads/*`, feeds, metrics, and health to `api/index.js`, which requires the prebuilt `backend/dist/vercel/vercel.cjs`. The handler initializes config and Prisma lazily and is reused across warm invocations. `vercel.json` includes `backend/openapi.yaml` and `node_modules/.prisma/client/*` in the function and schedules `GET /api/cron/jobs` daily; set `CRON_SECRET` (≥ 16 chars) in the Vercel project environment. Import the production variables from `.env.vercel` generated from root `.env.vercel.example`.
+For Vercel, the project serves the Vite build statically and routes `/api/*`, `/uploads/*`, feeds, metrics, and health to `api/index.js` (or `frontend/api/index.js` when the project Root Directory is `frontend/`), which requires the staged `vercel.cjs` next to it. `npm run build:vercel` bundles all JS dependencies (including Express and Prisma Client) into `backend/dist/vercel/vercel.cjs` via `backend/tsup.vercel.config.ts`, then copies it with the generated Prisma schema/engine(s) and `openapi.yaml` into both `api/` and `frontend/api/`, and syncs `frontend/dist` to root `dist` so either Root Directory layout resolves its output. The handler initializes config and Prisma lazily and is reused across warm invocations. `vercel.json` and `frontend/vercel.json` schedule `GET /api/cron/jobs` daily; set `CRON_SECRET` (≥ 16 chars) in the Vercel project environment. Import the production variables from `.env.vercel` generated from root `.env.vercel.example`.
 
 ## Further reading
 
